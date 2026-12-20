@@ -1,0 +1,1305 @@
+-- 从包含 Mods 的目录运行：验证紧凑工具栏、矿石上方悬浮标签、常显开关、原生安全材质加载与工作台抛光开关
+package.path = './Mods/CounterTools/Scripts/?.lua;' .. package.path
+
+local function obj(fields)
+    fields = fields or {}
+    function fields:IsValid() return true end
+    function fields:GetAddress() return tostring(self) end
+    return fields
+end
+local function param(value)
+    return setmetatable({get=function() return value end}, {__index=function() return {} end})
+end
+local function vec(x,y,z) return {X=x,Y=y,Z=z} end
+local function set(dst,src) for k,v in pairs(src) do dst[k]=v end end
+
+function FText(t) return {ToString=function() return tostring(t) end} end
+function FName(s) return s=='None' and FText(s) or s end
+
+-- 回归防护：绝不允许调用 UE4SS LoadAsset（UE 5.7 会导致主线程卡死）
+function LoadAsset() error('FORBIDDEN: UE4SS LoadAsset freezes UE 5.7 GameThread!') end
+
+local function collectTexts(node, out)
+    out = out or {}
+    if not node then return out end
+    if node._vis == 1 then return out end
+    if node._kind == 'Text' and node.Host._content~=node.TextBlock then
+        local root=node.Host._content
+        for _,line in ipairs(root._children) do
+            local text=''
+            for _,b in ipairs(line.text and {line} or line._children) do text=text..b.text end
+            out[#out+1]={text=text}
+        end
+        return out
+    end
+    if node.TextBlock and node.TextBlock.text and node.TextBlock.text ~= '' then
+        out[#out+1] = {text = node.TextBlock.text, color = node.TextBlock.color}
+    end
+    if node._content then collectTexts(node._content, out) end
+    if node.NamedSlot and node.NamedSlot._content then collectTexts(node.NamedSlot._content, out) end
+    if node._children then
+        for _, c in ipairs(node._children) do collectTexts(c, out) end
+    end
+    return out
+end
+
+local function hasText(node, pattern)
+    for _, item in ipairs(collectTexts(node)) do
+        if item.text:find(pattern) then return true, item end
+    end
+    return false
+end
+
+local hooks = {}
+function RegisterHook(name, pre, post) hooks[name] = {pre=pre, post=post} end
+function RegisterKeyBind() error('RegisterKeyBind should NOT be called (button-only UI)') end
+
+local BTN_CLICK = '/Game/AGCMC/UIMisc/WBPs/WBP_GCMCButton.WBP_GCMCButton_C:BndEvt__WBP_Button_Button_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature'
+local TGL_CLICK = '/Game/AGCMC/UIMisc/WBPs/WBP_GCMCToggle.WBP_GCMCToggle_C:BndEvt__WBP_GCMCToggle_Button_Hit_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature'
+
+local viewportWidgets = {}
+local createdButtons = {}
+local createdToggles = {}
+
+local function makeBaseWidget(kind)
+    local w = obj({_kind = kind, _vis = 0, _children = {}})
+    function w:SetVisibility(v) self._vis = v end
+    function w:SetRenderOpacity(v) self._opacity = v end
+    function w:RemoveFromParent()
+        self._removed = true
+        if self._parent and self._parent._children then
+            for i, c in ipairs(self._parent._children) do
+                if c == self then table.remove(self._parent._children, i); break end
+            end
+        end
+        self._parent = nil
+        for i, v in ipairs(viewportWidgets) do
+            if v == self then table.remove(viewportWidgets, i); break end
+        end
+    end
+    function w:GetParent() return self._parent end
+    function w:SetContent(c) self._content = c; if c then c._parent = self end; return obj() end
+    function w:AddChildToVerticalBox(c)
+        self._children[#self._children+1] = c; c._parent = self
+        return obj({SetPadding=function() end, SetHorizontalAlignment=function() end})
+    end
+    function w:AddChildToHorizontalBox(c)
+        self._children[#self._children+1] = c; c._parent = self
+        return obj({SetPadding=function() end, SetVerticalAlignment=function() end})
+    end
+    function w:SetMaxDesiredWidth(v) self._maxW = v end
+    function w:SetMinDesiredWidth(v) self._minW = v end
+    function w:SetWidthOverride(v) self._w = v end
+    function w:SetHeightOverride(v) self._h = v end
+    function w:SetSize(v) self._sz = v end
+    return w
+end
+
+local function makeTextBlock()
+    local block = obj({text='', color=nil})
+    function block:SetText(t) self.text = t:ToString() end
+    function block:GetText() return FText(self.text) end
+    function block:SetColorAndOpacity(sc) self.color = sc.SpecifiedColor end
+    function block:SetAutoWrapText() end
+    function block:SetJustification(j) self.just = j end
+    function block:GetParent() return self._parent end
+    function block:SetFont(f) self.font=f end
+    function block:SetShadowColorAndOpacity(v) self.shadow=v end
+    function block:SetShadowOffset(v) self.offset=v end
+    function block:SetVisibility(v) self._vis=v end
+    return block
+end
+local function makeTextWidget()
+    local block=makeTextBlock()
+    local w = makeBaseWidget('Text')
+    w.Host=makeBaseWidget('SizeBox');w.Host:SetContent(block)
+    w.TextBlock = block
+    function w:Refresh() end
+    function w:AddToViewport(z) self._z = z; viewportWidgets[#viewportWidgets+1] = self end
+    function w:SetAnchorsInViewport() end
+    function w:SetAlignmentInViewport(a) self._align = a end
+    function w:SetPositionInViewport(p, dpi) self._pos = p; self._dpi = dpi end
+    return w
+end
+
+local function makeWindowWidget()
+    local w = makeBaseWidget('Window')
+    w.NamedSlot = makeBaseWidget('NamedSlot')
+    w.Border = obj({SetPadding=function() end})
+    function w:SetWindowStyle(s) self._style = s end
+    function w:RefreshWindowStyle() end
+    function w:IsInViewport() return self._z ~= nil and not self._removed end
+    function w:AddToViewport(z) self._z = z; self._removed = false; viewportWidgets[#viewportWidgets+1] = self end
+    function w:SetAnchorsInViewport() end
+    function w:SetAlignmentInViewport(a) self._align = a end
+    function w:SetPositionInViewport(p, dpi) self._pos = p; self._dpi = dpi end
+    return w
+end
+
+local function makeButtonWidget()
+    local w = makeBaseWidget('Button')
+    w.DisplayText = makeTextWidget()
+    w.Button = obj({_pressed = false, IsPressed = function(self) return self._pressed end})
+    w._safeText = nil
+    function w:Refresh()
+        if self._safeText then self.DisplayText.TextBlock:SetText(self._safeText) end
+    end
+    function w:SetSelected(v) self._selected = v end
+    function w:SetHighlighted(v) self._highlighted = v end
+    function w:SetEnable(v) self._enabled = v end
+    function w:SetIsEnabled(v) self._isEnabled = v end
+    function w:click()
+        local h = hooks[BTN_CLICK]
+        assert(h and h.pre, 'Button click PreCallback hook not registered')
+        h.pre(param(self))
+        if h.post then h.post(param(self)) end
+    end
+    setmetatable(w, {
+        __newindex = function(self, k, v)
+            assert(k ~= 'Text', 'FORBIDDEN: direct FTextProperty write btn.Text overflows UE 5.7 FText!')
+            rawset(self, k, v)
+        end
+    })
+    createdButtons[#createdButtons+1] = w
+    return w
+end
+
+local function makeToggleWidget()
+    local w = makeBaseWidget('Toggle')
+    w.IsOn = false
+    w.Button_Hit = obj({IsFocusable = true})
+    w.Text_Label = makeTextWidget()
+    function w:SetText(t) self._label = t:ToString(); self.Text_Label.TextBlock:SetText(t) end
+    function w:SetIsOn(v) self.IsOn = v and true or false end
+    function w:click()
+        self.IsOn = not self.IsOn
+        local h = hooks[TGL_CLICK]
+        if h and h.pre then h.pre(param(self)) end
+        if h and h.post then h.post(param(self)) end
+    end
+    createdToggles[#createdToggles+1] = w
+    return w
+end
+
+local function findButton(label,bar)
+    for _, b in ipairs(createdButtons) do
+        if b.DisplayText.TextBlock.text:find(label, 1, true) then
+            if not bar then return b end
+            local p=b:GetParent()
+            while p do
+                if p==bar.NamedSlot._content then return b end
+                p=p:GetParent()
+            end
+        end
+    end
+end
+
+local function findToggle(label,bar)
+    for _, t in ipairs(createdToggles) do
+        if (t._label or ''):find(label, 1, true) then
+            if not bar then return t end
+            local p=t:GetParent()
+            while p do
+                if p==bar.NamedSlot._content then return t end
+                p=p:GetParent()
+            end
+        end
+    end
+end
+
+local function findVisibleOreTags()
+    local out = {}
+    for _, w in ipairs(viewportWidgets) do
+        if w._kind == 'Text' and w._z and w._z < 0 and w._vis ~= 1 then
+            out[#out+1] = w
+        end
+    end
+    return out
+end
+
+-- 矿石与柜台模拟（不同世界 X 坐标以便验证 3D->2D 投影定位到各自矿石上方）
+local function part(depth)
+    return obj({IsVisible=function() return true end,
+        K2_LineTraceComponent=function(_,a,b,_,_,_,p,n)
+            set(n,vec(0,0,0))
+            for _,k in ipairs({'X','Y','Z'}) do
+                if a[k]~=b[k] then n[k]=a[k]>b[k] and 1 or -1 end
+                p[k]=(a[k]+b[k])*0.5+n[k]*depth
+            end
+            return true
+        end})
+end
+
+local function ore(relic, worldX, disableCollision)
+    local w=obj({VoxelSize=1, _wx=worldX or 0, _noCol=disableCollision})
+    function w:K2_GetComponentsByClass()
+        if self._noCol then
+            return {param(obj({IsVisible=function() return true end, K2_LineTraceComponent=function() return false end}))}
+        end
+        return {param(part(0.1)),param(part(0.5))}
+    end
+    function w:GetActorBounds(_,c,h) set(c,vec(0,0,0)); set(h,vec(0.5,0.5,0.5)) end
+    function w:GetTransform() return {} end
+    function w:GetActorScale3D() return vec(1,1,1) end
+    function w:GlobalToLocalFloatBP(p) return vec(p.X, p.Y, p.Z) end
+    function w:LocalToGlobal(p) return vec(p.X, p.Y, p.Z) end
+    function w:AddComponentByClass()
+        local mesh=obj()
+        function mesh:SetCollisionEnabled(v) assert(v==0) end
+        function mesh:SetGenerateOverlapEvents(v) assert(not v) end
+        function mesh:SetCastShadow(v) assert(not v) end
+        function mesh:CreateMeshSection_LinearColor(_,points,triangles)
+            -- 单个实心体素的 6 个棱交点与 8 个外表面三角形。
+            assert(#points==6 and #triangles==24, ('mesh %d/%d'):format(#points,#triangles))
+            for _,p in ipairs(points) do assert(math.abs(math.sqrt(p.X^2+p.Y^2+p.Z^2)-0.56)<1e-5) end
+        end
+        function mesh:CreateDynamicMaterialInstance()
+            return obj({SetVectorParameterValue=function(_,_,c)
+                assert(c.R>0.35 and c.R<0.6 and c.B==0 and (c.G==0 or c.G==c.R) and math.abs(c.A-0.64)<1e-6,'incorrect display brightness')
+                mesh.painted=true;mesh.tint=c.G/c.R
+            end})
+        end
+        function mesh:GetOwner() return w end
+        function mesh:SetVisibility(b) self.hidden=not b end
+        function mesh:IsVisible() return not self.hidden and not self.destroyed end
+        function mesh:K2_DestroyComponent() self.destroyed=true end
+        w.mesh=mesh
+        return mesh
+    end
+    local o=obj({CurrentVoxelWorld=w,AsGood=true,['Output Data']=obj(),calls=0})
+    function o:GetFullName() return 'BP_VoxelWorldCtl_C '..tostring(self) end
+    function o:HaveRelicActorContained(out) out.Have=relic; self.calls=self.calls+1 end
+    function o:IsHavingCorruption(out) out.HaveCorruption=not relic end
+    return o
+end
+
+-- 矿石 a 用原版碰撞命中，矿石 b 模拟柜台无碰撞（走 SDF 步进兜底！）
+local a,b,stored,later=ore(true, 100, false),ore(false, 200, true),ore(true, 300, false),ore(false, 400, false)
+stored.InStorage=true
+local function group(...) return {VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA={...}} end
+local guest=obj()
+
+local currentPawn = obj({GetClass=function() return obj({GetFullName=function() return 'BP_PlayerCharacter_C' end}) end})
+local desk = obj({
+    GuestOnTable=true,
+    CurrentGuest={IntEnt_2_50CE0CF044FE40080E9BF0A223CAB5F6=guest},
+    VoxelWorldCtlsArrayss={Find=function(_,who)
+        assert(who==guest)
+        return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(a,b,stored),group(later)}})
+    end},
+    GetClass=function() return obj({GetFullName=function() return 'BlueprintGeneratedClass BP_ReceptionTable_C' end}) end,
+    IsPlayerControlled=function(self) return currentPawn == self end,
+})
+local workbench = obj({
+    GetClass=function() return obj({GetFullName=function() return 'BlueprintGeneratedClass BP_Workbench_C' end}) end,
+    IsPlayerControlled=function(self) return currentPawn == self end,
+})
+
+local box = makeBaseWidget('VerticalBox_Details')
+local card = obj({['Voxel World Ctl']=a, VerticalBox_Details=box, IsVisible=function() return true end})
+
+local player = obj({K2_GetPawn=function() return currentPawn end})
+function player:ProjectWorldLocationToScreen(worldLoc, outScreen, bRel)
+    assert(bRel == true, 'must project viewport-relative for DPI-safe positioning')
+    outScreen.X = 500 + worldLoc.X
+    outScreen.Y = 300 - worldLoc.Z
+    return true
+end
+
+local samples = 0
+local nativeLoadedPaths = {}
+local api = obj()
+function api:GetPlayerController() return player end
+function api:GetPlayerPawn() return currentPawn end
+function api:Create(_, cls)
+    if cls._path:find('WBP_GCMCWindow', 1, true) then return makeWindowWidget() end
+    if cls._path:find('WBP_GCMCButton', 1, true) then return makeButtonWidget() end
+    if cls._path:find('WBP_GCMCToggle', 1, true) then return makeToggleWidget() end
+    if cls._path:find('WBP_GCMCText', 1, true) then return makeTextWidget() end
+    if cls._path:find('WBP_GCMCLine', 1, true) then return makeBaseWidget('Line') end
+    return makeBaseWidget('UserWidget')
+end
+function api:SpawnObject(cls)
+    if cls._path=='/Script/UMG.TextBlock' then return makeTextBlock() end
+    if cls._path and cls._path:find('WorkOutputData', 1, true) then
+        return obj({DetectedVoxels={1}})
+    end
+    return makeBaseWidget(cls._path or 'UMG')
+end
+function api:CalculateActivationRatio(_,_,e,c) e.EligibleCount=4; e.ActivatedCount=1; return 0.25 end
+function api:GetVoxelsInRadius(_,_,_,_,_,radius,_,data) assert(radius==2 and data~=a['Output Data'] and data~=b['Output Data']) end
+local minerals=obj()
+function minerals:GetRowNames() return {'row_B','row_A'} end
+function minerals:FindRow(key)
+    assert(key=='row_B' or key=='row_A')
+    return {GemRank=1,Color={R=1,G=key=='row_A' and 1 or 0,B=0,A=1}}
+end
+function api:GetDominantVoxelColor(w,_,tableAsset,p,_,index,color,weight)
+    assert(tableAsset==minerals)
+    local id=w._wx==200 and 1 or 0
+    set(index,{OutIndex=id,R=1,G=id,B=0}); color.OutAccumulatedValue=1; samples=samples+1
+end
+function api:LinearColorToColorNameText(c,prefix)
+    assert(c.R==1 and c.B==0 and prefix==true,'expected raw codex color and brightness prefix')
+    return FText(c.G==1 and '黄色' or '红色')
+end
+function api:GetActorBounds(actor, origin, extent)
+    set(origin, vec(0,0,0))
+    set(extent, vec(0.5,0.5,0.5))
+end
+function api:GetVoxelsValueAndMaterial(out,w,positions)
+    for i,p in ipairs(positions) do
+        local d=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))-0.5
+        out[i]=param({Position=p,Value=d})
+    end
+end
+local gcmcPositioned = 0
+function api:GetWidgetPositionOnScreenByWorldLocation(ctx, widget, worldLoc)
+    gcmcPositioned = gcmcPositioned + 1
+    widget._pos = {X = 500 + worldLoc.X, Y = 300 - worldLoc.Z}
+    widget._gcmcPos = true
+end
+function api:SetTextPropertyByName(targetObj, propName, ftextVal)
+    assert(propName == 'Text')
+    targetObj._safeText = ftextVal
+end
+function api:MakeSoftObjectPath(p) return {AssetPath = p} end
+function api:Conv_SoftObjPathToSoftObjRef(sop) return sop end
+function api:LoadAsset_Blocking(ref)
+    nativeLoadedPaths[ref.AssetPath] = true
+    return obj({_path = ref.AssetPath})
+end
+function api:TransformLocation(_,v) return v end
+api.InverseTransformLocation=api.TransformLocation
+api.TransformDirection=api.TransformLocation
+api.InverseTransformDirection=api.TransformLocation
+
+local classCache = {}
+function StaticFindObject(path)
+    if path=='/Game/AGCMC/OreAndGem/DT_MineralMaterial.DT_MineralMaterial' then return minerals end
+    -- 模拟照色材质尚未在内存中，验证原生 LoadAsset_Blocking 加载路径（而非 UE4SS LoadAsset）
+    if path:find('MI_Unlit_Blend_DS', 1, true) or path:find('M_SimpleUnlitTranslucent', 1, true)
+    or path:find('BasicShapeMaterial', 1, true) or path:find('Widget3DPassThrough_Translucent', 1, true) then
+        return nil
+    end
+    if path == '/Script/Engine.Default__GameplayStatics'
+    or path == '/Script/Engine.Default__KismetSystemLibrary'
+    or path == '/Script/UMG.Default__WidgetBlueprintLibrary'
+    or path == '/Script/Engine.Default__KismetMathLibrary'
+    or path == '/Script/Voxel.Default__VoxelGCMC'
+    or path == '/Script/Voxel.Default__VoxelBlueprintLibrary'
+    or path == '/Script/Voxel.Default__VoxelDataTools'
+    or path == '/Script/GCMC.Default__GCMCFunctionLibrary'
+    or path == '/Script/GCMC.Default__TalentTreeLibrary'
+    or path == '/Script/GCMC.Default__ActivationDetectorComponent' then
+        return api
+    end
+    if not classCache[path] then
+        classCache[path] = obj({_path = path, FontInfo={Size=16}})
+    end
+    return classCache[path]
+end
+local lens=obj({CurrentModeIndex=0,ShowingMonocle=false,CurrentPosition=vec(0,0,0),
+    CurrentIdentification={MineralName=FName('None'),MineralQuality=0,bAnomalyVariant=false}})
+function lens:OnComplete_B2BD0E944782159759875B9CC8CEC324()
+    local o=self.TraceVoxelWorldCtl
+    assert(o['Output Data'].marked and not o.discovered,'unexpected discovery')
+    assert(self.CurrentIdentification.MineralName:ToString()=='row_B')
+    o.discovered=true
+end
+function player:IsViewingCodex() return self.codex end
+function api:GetTimeSeconds() return os.clock() end
+function api:ScaleDurationBySpeedAttribute(scope,base,attr,speed)
+    assert(scope==lens and base==0.4 and attr=='IdentifySpeed' and speed==0.7)
+    return base
+end
+local lookups=0
+function FindFirstOf(s)
+    lookups=lookups+1
+    if s=='BP_Monocle_C' then return lens end
+    if s=='BP_ReceptionTable_C' then return desk end
+    if s=='BP_Workbench_C' then return workbench end
+end
+function FindAllOf(s) assert(s=='WBP_InfoClickOre_C'); return {card} end
+
+local ticks = {}
+local interval
+function LoopInGameThreadWithDelay(ms, f) interval=ms; ticks[#ticks+1] = f; return #ticks end
+function LoopAsync() error('LoopAsync should NOT be used') end
+function ExecuteInGameThread() error('ExecuteInGameThread should NOT be used') end
+
+local t = 0
+os.clock = function() return t end
+local function refresh() t = t + 0.3; for _, f in ipairs(ticks) do f() end end
+
+local cfg
+loadfile = function(path)
+    assert(path:match('/settings%.lua$'))
+    if cfg then return assert(load(cfg,'settings','t',{})) end
+end
+io.open = function(path,mode)
+    assert(mode=='w' and path:match('/settings%.lua$'))
+    return {write=function(_,text) cfg=text end,close=function() end}
+end
+local Polish = require('polish')
+require('main')
+
+local function check(name, f)
+    local ok, msg = pcall(f)
+    print(ok and 'PASS' or 'FAIL', name, msg or '')
+    return ok
+end
+
+local tSeated = check('compact toolbar auto-shows only when seated at Counter or Workbench', function()
+    refresh()
+    assert(#viewportWidgets == 0, 'panels should stay hidden while walking')
+
+    currentPawn = desk
+    refresh()
+    assert(#viewportWidgets == 1 and viewportWidgets[1]._vis == 0, 'counter bar not visible')
+    assert(findButton('一键检测') and findButton('表面照色') and findToggle('显示悬浮'))
+    assert(findButton('一键检测').Button.IsFocusable == false, 'button must disable keyboard focus')
+    assert(findToggle('显示悬浮').Button_Hit.IsFocusable == false, 'toggle must disable keyboard focus')
+
+    currentPawn = obj({GetClass=function() return obj({GetFullName=function() return 'BP_PlayerCharacter_C' end}) end})
+    refresh()
+    assert(viewportWidgets[1]._vis == 1, 'counter bar should hide on stand up')
+
+    currentPawn = workbench
+    refresh()
+    assert(#viewportWidgets == 2 and viewportWidgets[2]._vis == 0, 'workbench bar not visible')
+    local tglPol = findToggle('抛光石全抛')
+    assert(tglPol and not tglPol.IsOn and not Polish.isEnabled())
+    assert(tglPol.Button_Hit.IsFocusable == false, 'polish toggle must disable keyboard focus')
+    tglPol:click(); refresh()
+    assert(Polish.isEnabled())
+    tglPol:click(); refresh()
+    assert(not Polish.isEnabled())
+
+    currentPawn = desk
+    refresh()
+    assert(viewportWidgets[1]._vis == 0 and viewportWidgets[2]._vis == 1)
+end)
+
+local tFloating = check('floating overhead ore tags, instant show/hide toggle, no table bloat in toolbar', function()
+    local btnInspect = findButton('一键检测')
+    local tglPin = findToggle('显示悬浮')
+    local counterBar = viewportWidgets[1]
+
+    -- 摆货中拒绝扫描
+    desk.ShowingOres = true
+    btnInspect:click(); refresh()
+    assert(a.calls == 0)
+
+    -- 点击一键检测：默认开启显示悬浮，生成 2 个悬浮在各自矿石上方的文字标签，按钮栏本身保持紧凑
+    desk.ShowingOres = false
+    t = t + 0.5
+    btnInspect.Button._pressed = true; refresh()
+    btnInspect.Button._pressed = false; refresh()
+    assert(a.calls == 1 and b.calls == 1 and stored.calls == 0 and later.calls == 0)
+    assert(not hasText(counterBar, '25.0%%'), 'toolbar must stay compact without ore table inside')
+
+    local tags = findVisibleOreTags()
+    assert(#tags == 2, 'expected 2 floating ore tags, got ' .. #tags)
+    assert(tags[1]._kind == 'Text', 'floating ore info must be plain Text, not Window/badge')
+    assert(tags[1]._z == -100, 'floating ore text must use negative ZOrder so game windows occlude it, got ' .. tostring(tags[1]._z))
+    assert(tags[1]._vis == 3 and tags[1]._gcmcPos == true, 'floating text must be HitTestInvisible & positioned by GCMC C++')
+    assert(hasText(tags[1], '遗物:') and hasText(tags[1], '活化:25.0%%'))
+    assert(not hasText(tags[1], '●'), 'must not contain badge dots')
+    -- 信息卡必须拆分为窄行，绝不拉宽卡片
+    assert(hasText(box, '遗物：【有】') and hasText(box, '腐化：无') and hasText(box, '活化：25.0%%'), 'info card missing 3-row readout')
+
+    -- 关闭柜台显示悬浮开关：无需等待 8 秒，悬浮文字立刻全部隐藏（信息卡依然正常保留），且不影响工作台设置
+    assert(tglPin.IsOn)
+    tglPin:click(); refresh()
+    assert(#findVisibleOreTags() == 0, 'turning counter showTags OFF must hide floating tags immediately')
+    assert(hasText(box, '遗物：【有】'), 'info card should remain visible when floating tags are hidden')
+    local savedOff = cfg and loadfile('memory/settings.lua')()
+    assert(savedOff and savedOff.showCounterTags == false and savedOff.showBenchTags == true, 'counter toggle must not change workbench setting')
+
+    -- 切到工作台确认工作台显示悬浮开关仍保持开启
+    currentPawn = workbench; refresh()
+    local benchPin = findToggle('显示悬浮', viewportWidgets[2])
+    assert(benchPin and benchPin.IsOn == true, 'workbench show-tags toggle should remain ON when counter is OFF')
+    currentPawn = desk; refresh()
+
+    -- 重新开启柜台显示悬浮开关：悬浮标签立刻恢复，100 秒后依然常驻显示
+    tglPin:click(); refresh()
+    t = t + 100; refresh()
+    local savedOn = cfg and loadfile('memory/settings.lua')()
+    assert(savedOn and savedOn.showCounterTags == true and savedOn.showBenchTags == true)
+    assert(#findVisibleOreTags() == 2, 'floating tags must stay visible indefinitely while enabled')
+
+    -- 起身走动：悬浮标签同步隐藏；坐回柜台自动恢复
+    currentPawn = obj({GetClass=function() return obj({GetFullName=function() return 'BP_PlayerCharacter_C' end}) end})
+    refresh()
+    assert(#findVisibleOreTags() == 0, 'floating tags must hide when standing up')
+    currentPawn = desk
+    refresh()
+    assert(#findVisibleOreTags() == 2, 'floating tags must restore when sitting back down')
+end)
+
+local tLight = check('native LoadAsset_Blocking flashlight coloring, purchase cleans tag+mesh, departure cleans all', function()
+    local btnLight = findButton('表面照色')
+    t = t + 0.5
+    btnLight:click(); refresh()
+    assert(nativeLoadedPaths['/InterchangeAssets/gltf/MaterialInstances/MI_Unlit_Blend_DS.MI_Unlit_Blend_DS'], 'must load material via native LoadAsset_Blocking')
+    for i = 1, 6 do refresh() end
+    local wa, wb = a.CurrentVoxelWorld, b.CurrentVoxelWorld
+    assert(samples == 12 and wa.mesh.painted and wb.mesh.painted, 'no surface colors')
+    assert(btnLight.DisplayText.TextBlock.text == '关闭照色')
+
+    local view=ore(true, 690, false).CurrentVoxelWorld
+    function view:GetActorBounds(_,c,h) set(c,vec(690,0,0)); set(h,vec(0.5,0.5,0.5)) end
+    local otherMesh=wb.mesh
+    desk.InspectedOre, a.CurrentVoxelWorld = a, view
+    refresh()
+    local follows=false
+    for _,tag in ipairs(findVisibleOreTags()) do
+        if hasText(tag,'遗物:【有】') then follows = tag._pos.X==1190 end
+    end
+    assert(follows and #findVisibleOreTags()==2,'inspection lost original ore tag')
+    assert(view.mesh and view.mesh.painted and wa.mesh.destroyed,'no color on inspection world')
+    assert(samples==12 and wb.mesh==otherMesh,'inspection rescanned or changed another ore')
+    desk.InspectedOre, a.CurrentVoxelWorld = nil, wa
+    refresh()
+    assert(wa.mesh.painted and not wa.mesh.destroyed and view.mesh.destroyed, 'return lost light')
+    assert(a.calls==1 and b.calls==1 and samples==12)
+
+    -- 原矿石保留柜台对象，检视工具单独给出可见对象。
+    function desk:GetToolTargetOre() return self.InspectedOre end
+    function desk:GetToolTargetOreWorld() return self.view end
+    desk.InspectedOre,desk.view = a,view
+    refresh()
+    assert(view.mesh and not view.mesh.destroyed, 'inspection target is uncolored')
+    for _,tag in ipairs(findVisibleOreTags()) do
+        if hasText(tag,'遗物:【有】') then assert(tag._pos.X==1190,'tag left on desk') end
+    end
+    assert(wb.mesh==otherMesh and samples==12)
+    local find=desk.VoxelWorldCtlsArrayss.Find
+    desk.VoxelWorldCtlsArrayss.Find=function()
+        return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(b,stored),group(later)}})
+    end
+    refresh()
+    assert(#findVisibleOreTags()==2 and not view.mesh.destroyed,'inspection removed from sale list')
+    desk.VoxelWorldCtlsArrayss.Find=find
+    desk.InspectedOre,desk.view = nil,nil
+    refresh()
+    assert(not wa.mesh.destroyed and view.mesh.destroyed)
+
+    -- 购买矿石 a：只清理矿石 a 的照色网格和悬浮标签，矿石 b 保留
+    desk.InspectedOre=a
+    a.AsGood = false; refresh()
+    desk.InspectedOre=nil
+    assert(wa.mesh.destroyed and not wb.mesh.destroyed)
+    assert(#findVisibleOreTags() == 1, 'bought ore floating tag should be removed')
+
+    -- 再次点击按钮关闭照色
+    t = t + 0.5
+    btnLight:click(); refresh()
+    assert(wb.mesh.destroyed)
+    assert(btnLight.DisplayText.TextBlock.text == '表面照色')
+
+    -- 商人离开：清理全部悬浮标签和信息卡
+    desk.GuestOnTable = false; refresh()
+    assert(#findVisibleOreTags() == 0 and not hasText(box, '遗物'))
+end)
+
+-- 柜台检视复用工作台目标标记，移动的仍是原矿石。
+local benchOre = ore(false, 350, false)
+benchOre.AsWorkbenchTarget = true
+function desk.VoxelWorldCtlsArrayss:Find(who)
+    assert(who == guest)
+    return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(a,b,stored,benchOre),group(later)}})
+end
+function desk:GetToolTargetOreWorld()
+    return self.InspectedOre and self.InspectedOre.CurrentVoxelWorld
+end
+local wa = a.CurrentVoxelWorld
+function api:TransformLocation(t,p) return vec(p.X+(t.x or 0),p.Y,p.Z) end
+function api:InverseTransformLocation(t,p) return vec(p.X-(t.x or 0),p.Y,p.Z) end
+function wa:GetTransform() return {x=self._wx} end
+function wa:GlobalToLocalFloatBP(p) return api:InverseTransformLocation(self:GetTransform(),p) end
+function wa:LocalToGlobal(p) return api:TransformLocation(self:GetTransform(),p) end
+function wa:GetActorBounds(_,c,h) set(c,vec(self._wx,0,0)); set(h,vec(0.5,0.5,0.5)) end
+local function setInspect(on)
+    desk.InspectedOre = on and a or nil
+    a.AsWorkbenchTarget = on
+    wa._wx = on and 690 or 100
+    refresh()
+end
+local function startBatch()
+    desk.GuestOnTable = false
+    setInspect(false)
+    desk.GuestOnTable, a.AsGood = true, true
+    setInspect(true)
+end
+local function tagX()
+    for _,tag in ipairs(findVisibleOreTags()) do
+        if hasText(tag,'遗物:【有】') then return tag._pos.X end
+    end
+end
+
+local tInspectFirst = check('start detection during counter inspection, exclude unrelated workbench target', function()
+    startBatch()
+    local ca,cb = a.calls,b.calls
+    findButton('一键检测'):click(); refresh()
+    assert(a.calls==ca+1 and b.calls==cb+1, 'inspected ore missing from initial scan')
+    assert(benchOre.calls==0 and stored.calls==0 and later.calls==0)
+    assert(#findVisibleOreTags()==2 and tagX()==1190)
+    setInspect(false)
+    assert(tagX()==600 and a.calls==ca+1, 'lost detection on return')
+end)
+
+local tLightFirst = check('start light during counter inspection and keep the same mesh on return', function()
+    startBatch()
+    local before = samples
+    findButton('表面照色'):click()
+    for i=1,7 do refresh() end
+    local mesh = wa.mesh
+    assert(mesh and mesh.painted and not mesh.destroyed, 'inspected ore missing from initial light scan')
+    assert(samples==before+12 and not benchOre.CurrentVoxelWorld.mesh and not stored.CurrentVoxelWorld.mesh and not later.CurrentVoxelWorld.mesh)
+    setInspect(false)
+    findButton('一键检测'):click(); refresh()
+    setInspect(true)
+    assert(tagX()==1190 and wa.mesh==mesh and not mesh.destroyed, 'inspection cleared the original ore')
+    setInspect(false)
+    assert(tagX()==600 and wa.mesh==mesh and not mesh.destroyed and samples==before+12)
+    setInspect(true)
+    a.AsGood=false; refresh()
+    assert(mesh.destroyed and not b.CurrentVoxelWorld.mesh.destroyed and #findVisibleOreTags()==1)
+end)
+
+local tPerf = check('stationary counter workload and immediate animated inspection',function()
+    startBatch();setInspect(false)
+    local last=a.calls
+    findButton('一键检测'):click()
+    local function step()
+        t=t+interval/1000;for _,tick in ipairs(ticks) do tick() end
+    end
+    step();assert(a.calls==last+1,'button action missed next tick')
+    for i=1,math.floor(1/interval*1000) do step() end
+    local before,look=gcmcPositioned,lookups
+    for i=1,math.floor(2/interval*1000) do step() end
+    print('idle 2s: projections',gcmcPositioned-before,'station searches',lookups-look,'timer ms',interval)
+    assert(gcmcPositioned-before<=42 and lookups-look<=2 and interval<=16,'idle workload or input delay')
+    a.AsWorkbenchTarget=true;desk.InspectedOre=a
+    for i=1,5 do wa._wx=100+i*50;step();assert(tagX()==500+wa._wx,'tag lagged behind inspection') end
+    desk.InspectedOre=nil;a.AsWorkbenchTarget=false
+    for i=1,5 do wa._wx=350-i*50;step();assert(tagX()==500+wa._wx,'tag lagged during return') end
+    local old=samples
+    findButton('表面照色'):click();step(); assert(samples>old)
+    t=t+0.25;findButton('照色'):click();old=samples;step()
+    assert(samples==old and findButton('表面照色'),'cancel did not stop pending light in same tick')
+end)
+assert(tSeated and tFloating and tLight and tInspectFirst and tLightFirst and tPerf)
+
+local function counterToggle() return findToggle('显示照色',viewportWidgets[1]) end
+local function hasTag(text)
+    for _,tag in ipairs(findVisibleOreTags()) do if hasText(tag,text) then return true end end
+end
+local tNames=check('light alone labels each ore, detector and color lines can be added and removed independently',function()
+    startBatch();setInspect(false)
+    local ca,cb,lights=a.calls,b.calls,samples
+    findButton('表面照色'):click();for i=1,5 do refresh() end
+    assert(hasTag('照色:红色') and hasTag('照色:黄色') and #findVisibleOreTags()==2,'missing light-only tags')
+    assert(hasText(box,'照色：红色') and not hasText(box,'遗物') and not hasTag('活化:'),'unexpected light-only card')
+    card['Voxel World Ctl']=b;refresh()
+    assert(hasText(box,'照色：黄色') and not hasText(box,'红色'))
+    assert(a.calls==ca and b.calls==cb and samples==lights+12)
+    findButton('一键检测'):click();refresh()
+    assert(hasTag('活化:25.0%%') and hasTag('照色:黄色') and hasText(box,'腐化：【有】') and hasText(box,'照色：黄色'))
+    findButton('关闭照色'):click();refresh()
+    assert(hasTag('遗物:') and not hasTag('照色:') and hasText(box,'活化') and not hasText(box,'照色'))
+    assert(counterToggle()._vis==1 and samples==lights+12)
+    findButton('表面照色'):click();for i=1,5 do refresh() end
+    assert(hasTag('照色:红色') and hasText(box,'照色：黄色'),'existing readout did not refresh')
+end)
+card['Voxel World Ctl']=a
+local tHide=check('counter visibility survives inspection, world changes and leaving the seat without resampling',function()
+    startBatch();setInspect(false)
+    assert(not counterToggle() or counterToggle()._vis==1)
+    findButton('表面照色'):click();for i=1,5 do refresh() end
+    local toggle,ma,mb,n=counterToggle(),wa.mesh,b.CurrentVoxelWorld.mesh,samples
+    assert(toggle and toggle.IsOn and toggle._vis~=1,'missing counter visibility toggle')
+    toggle:click();refresh();setInspect(true);refresh()
+    assert(not ma:IsVisible() and not mb:IsVisible() and not toggle.IsOn,'sync made hidden mesh visible')
+    assert(hasTag('照色:红色') and hasText(box,'照色：红色') and findToggle('显示悬浮').IsOn)
+    currentPawn=obj();refresh();currentPawn=desk;refresh()
+    assert(not toggle.IsOn and not ma:IsVisible() and not mb:IsVisible())
+    toggle:click();refresh()
+    assert(ma:IsVisible() and mb:IsVisible() and ma==wa.mesh and mb==b.CurrentVoxelWorld.mesh)
+    toggle:click();refresh()
+    local view=ore(false,880,false).CurrentVoxelWorld
+    a.CurrentVoxelWorld=view;refresh();refresh()
+    assert(not ma:IsVisible() and not view.mesh,'inspection created a visible hidden layer')
+    toggle:click();refresh();assert(view.mesh:IsVisible() and mb:IsVisible())
+    a.CurrentVoxelWorld=wa;setInspect(false)
+    assert(wa.mesh:IsVisible() and view.mesh.destroyed and samples==n)
+    findButton('关闭照色'):click();refresh()
+    assert(#findVisibleOreTags()==0 and not hasText(box,'照色') and not wa.mesh:IsVisible() and not mb:IsVisible())
+end)
+a.CurrentVoxelWorld=wa
+local tBusy=check('hiding during a batch also hides later completions without cancelling them',function()
+    startBatch();setInspect(false)
+    local n=samples
+    findButton('表面照色'):click();refresh()
+    local toggle=counterToggle()
+    assert(toggle and toggle.IsOn and toggle._vis~=1 and samples==n+6,'missing progress toggle')
+    toggle:click();for i=1,4 do refresh() end
+    assert(samples==n+12 and not wa.mesh:IsVisible() and not b.CurrentVoxelWorld.mesh:IsVisible())
+    assert(hasTag('照色:黄色') and hasTag('照色:红色') and not toggle.IsOn)
+    toggle:click();refresh()
+    assert(wa.mesh:IsVisible() and b.CurrentVoxelWorld.mesh:IsVisible() and samples==n+12)
+end)
+
+-- 两块同尺寸矿石依次买入，第二笔交易和商人离开在同一轮更新内完成。
+startBatch(); setInspect(false)
+a['Output Data'].TotalVoxelNum=12
+b['Output Data'].TotalVoxelNum=12
+findButton('一键检测'):click(); refresh()
+findButton('表面照色'):click()
+for i=1,7 do refresh() end
+local ca,cb,lights=a.calls,b.calls,samples
+local wa0,wb0=a.CurrentVoxelWorld,b.CurrentVoxelWorld
+local function deposit(o)
+    o.AsGood,o.InStorage,o.AsWorkbenchTarget=false,true,false
+    o.CurrentVoxelWorld=nil
+end
+deposit(a); refresh()
+assert(wa0.mesh.destroyed and not wb0.mesh.destroyed and #findVisibleOreTags()==1)
+deposit(b); desk.GuestOnTable=false; refresh()
+assert(wb0.mesh.destroyed and #findVisibleOreTags()==0)
+local walking=obj()
+currentPawn=walking
+local function pause() for i=1,3 do refresh() end end
+local function noRescan()
+    assert(a.calls==ca and b.calls==cb and stored.calls==0 and lights==samples,'unexpected detector or flashlight call')
+end
+local tStorage=check('stored cards remember both purchases and clear unscanned selections',function()
+    card['Voxel World Ctl']=a; pause()
+    assert(hasText(box,'遗物：【有】') and hasText(box,'腐化：无') and hasText(box,'活化：25.0%%'),'missing stored A readout')
+    card['Voxel World Ctl']=b; pause()
+    assert(not hasText(box,'照色'),'warehouse should only show detector readings')
+    assert(not hasText(box,'遗物：【有】') and hasText(box,'腐化：【有】'),'mixed up two purchases')
+    card['Voxel World Ctl']=stored; pause()
+    assert(not hasText(box,'遗物') and not hasText(box,'活化'),'stale result on unscanned ore')
+    assert(wa0.mesh.destroyed and wb0.mesh.destroyed and #findVisibleOreTags()==0)
+    noRescan()
+end)
+local function take(o,x)
+    currentPawn=workbench
+    o.CurrentVoxelWorld=ore(false,x,false).CurrentVoxelWorld
+    o.AsGood,o.InStorage,o.AsWorkbenchTarget=false,false,true
+    workbench.CurrentVoxelWorldCtl=o
+    workbench['WBP Info Click Ore']=card
+    card['Voxel World Ctl']=o
+    refresh()
+    return o.CurrentVoxelWorld
+end
+local tIdle=check('closed storage does not repeatedly search all widgets',function()
+    local find,searches=FindAllOf,0
+    function FindAllOf() searches=searches+1; return {} end
+    card.InDestroy=true
+    workbench.OreStorage=obj()
+    for i=1,125 do t=t+0.016; ticks[1]() end
+    card.InDestroy=false; FindAllOf=find
+    assert(searches==0,'idle card searches: '..searches)
+end)
+local tTaken=check('workbench restores only the selected ore without detection or lighting',function()
+    local w1=take(a,680)
+    assert(hasText(box,'遗物：【有】') and hasText(box,'活化：25.0%%'),'missing bench readout')
+    assert(w1.mesh and w1.mesh.painted and w1.mesh.tint==0,'missing stored A shell')
+    local m=w1.mesh
+    pause(); assert(w1.mesh==m and not m.destroyed,'rebuilt static bench mesh')
+    local inventoryBox=makeBaseWidget('VerticalBox_Details')
+    local inventory=obj({['Voxel World Ctl']=b,VerticalBox_Details=inventoryBox,IsVisible=function() return true end})
+    workbench.OreStorage=obj({['WBP Storage Click Ore']=inventory}); pause()
+    assert(hasText(inventoryBox,'腐化：【有】') and not hasText(inventoryBox,'遗物：【有】'),'inventory covered by old bench card')
+    inventory.InDestroy=true; pause()
+    assert(not hasText(inventoryBox,'腐化') and hasText(box,'遗物：【有】'),'closing storage did not restore bench card')
+    card['Voxel World Ctl']=b; pause()
+    assert(hasText(box,'腐化：【有】') and w1.mesh==m and not m.destroyed,'looking at B changed bench target A')
+    deposit(a); workbench.CurrentVoxelWorldCtl=nil; pause()
+    assert(m.destroyed,'mesh remained in storage')
+    local w2=take(b,680)
+    assert(w2.mesh and w2.mesh.tint==1 and not w2.mesh.destroyed,'wrong shell on B')
+    local toggle=findToggle('显示照色',viewportWidgets[2])
+    assert(toggle and toggle.IsOn)
+    toggle:click();refresh(); assert(w2.mesh.destroyed and not Polish.isEnabled())
+    toggle:click();refresh(); assert(not w2.mesh.destroyed and w2.mesh.tint==1)
+    deposit(b); local w3=take(a,720)
+    assert(w2.mesh.destroyed and w3.mesh and w3.mesh.tint==0,'second withdrawal lost A')
+    currentPawn=walking; refresh(); assert(w3.mesh.destroyed,'mesh left attached while away')
+    assert(#findVisibleOreTags()==0,'tags must hide when standing up')
+    currentPawn=workbench; refresh(); assert(not w3.mesh.destroyed)
+    assert(#findVisibleOreTags()==1,'workbench should display floating tag for current ore when pinned')
+    noRescan()
+end)
+local tCut=check('cutting the stone retires only its old shell and keeps historical readings',function()
+    local w=take(a,750)
+    assert(w.mesh and not w.mesh.destroyed)
+    a.Calculating=true; a['Output Data'].TotalVoxelNum=1; refresh()
+    a.Calculating=false; a['Output Data'].TotalVoxelNum=12; refresh()
+    assert(not w.mesh.destroyed,'temporary recalculation discarded the shell')
+    a['Output Data'].TotalVoxelNum=9; refresh()
+    assert(w.mesh.destroyed and hasText(box,'遗物：【有】'),'shape changed but shell still attached, or lost readout')
+    assert(not hasText(box,'照色'),'cutting left stale colors')
+    deposit(a); w=take(a,750); assert(not w.mesh and findToggle('显示照色',viewportWidgets[2])._vis==1)
+    deposit(a); w=take(stored,750); pause()
+    assert(not w.mesh and not hasText(box,'遗物'),'unscanned stone inherited results')
+    deposit(stored); w=take(b,750); assert(w.mesh and w.mesh.tint==1,'A interfered with B')
+    noRescan()
+end)
+local tReused=check('destroyed mine cannot transfer history to an unrelated actor at the same address',function()
+    local other=ore(false,350,false)
+    function other:GetAddress() return b:GetAddress() end
+    function b:IsValid() return false end
+    local w=take(other,680);pause()
+    assert(not hasText(box,'遗物') and not w.mesh,'reused address inherited bought ore')
+end)
+local tSeparate=check('detection, completed lighting and cancelled lighting stay independent',function()
+    local function single(tool,cancel)
+        local o=ore(true,350,false)
+        o['Output Data'].TotalVoxelNum=12
+        function desk.VoxelWorldCtlsArrayss:Find()
+            return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(o)}})
+        end
+        desk.GuestOnTable,currentPawn=true,desk
+        desk.InspectedOre=nil; card['Voxel World Ctl']=o
+        refresh();findButton(tool):click();pause()
+        if cancel then findButton('关闭照色'):click();refresh() end
+        local calls,readings=o.calls,samples
+        deposit(o);desk.GuestOnTable=false;refresh()
+        local w=take(o,680);pause()
+        assert(calls==o.calls and readings==samples,'auto-scanned an owned ore')
+        return hasText(box,'遗物：【有】'),w.mesh
+    end
+    local read,mesh=single('一键检测')
+    assert(read and not mesh,'detection alone must not add a light layer')
+    read,mesh=single('表面照色')
+    assert(not read and mesh and mesh.painted,'light-only record was lost or invented detector data')
+    read,mesh=single('表面照色',true)
+    assert(not read and not mesh,'explicitly discarded light returned')
+end)
+local tFlag=check('storage takes precedence over an old merchandise flag',function()
+    local o=ore(true,350,false)
+    function desk.VoxelWorldCtlsArrayss:Find()
+        return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(o)}})
+    end
+    desk.GuestOnTable,currentPawn=true,desk
+    card['Voxel World Ctl']=o; refresh(); findButton('一键检测'):click();refresh()
+    findButton('表面照色'):click();pause()
+    local n=samples
+    o.InStorage=true; o.CurrentVoxelWorld=nil; desk.GuestOnTable=false
+    workbench.OreStorage['WBP Storage Click Ore']=card
+    currentPawn=walking; pause()
+    assert(hasText(box,'遗物：【有】'),'InStorage with AsGood lost readout')
+    workbench.OreStorage['WBP Storage Click Ore']=nil
+    currentPawn=workbench; workbench.CurrentVoxelWorldCtl=o
+    o.AsWorkbenchTarget=true; o.InStorage=false; o.CurrentVoxelWorld=ore(false,820,false).CurrentVoxelWorld
+    pause()
+    assert(hasText(box,'遗物：【有】') and o.CurrentVoxelWorld.mesh and n==samples,'owned target was filtered as merchandise')
+end)
+local tHiddenBuy=check('hidden light-only purchase remembers the name and mesh at the bench, not in storage',function()
+    local o=ore(false,200,false)
+    o['Output Data'].TotalVoxelNum=12
+    function desk.VoxelWorldCtlsArrayss:Find()
+        return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group(o)}})
+    end
+    desk.GuestOnTable,currentPawn=true,desk
+    card['Voxel World Ctl']=o;refresh()
+    local pin=findToggle('显示悬浮');pin:click();refresh()
+    findButton('表面照色'):click();pause()
+    local old,n=o.CurrentVoxelWorld.mesh,samples
+    assert(#findVisibleOreTags()==0 and hasText(box,'照色：黄色') and not hasText(box,'遗物'))
+    pin:click();refresh();assert(hasTag('照色:黄色'))
+    counterToggle():click();refresh();assert(not old:IsVisible())
+    workbench.OreStorage['WBP Storage Click Ore']=card
+    deposit(o);desk.GuestOnTable=false;currentPawn=walking;pause()
+    assert(old.destroyed and not hasText(box,'照色') and not hasText(box,'遗物'))
+    workbench.OreStorage['WBP Storage Click Ore']=nil
+    local w=take(o,650);pause()
+    assert(w.mesh:IsVisible() and w.mesh.tint==1 and hasText(box,'照色：黄色') and not hasText(box,'遗物'))
+    local toggle=findToggle('显示照色',viewportWidgets[2])
+    toggle:click();pause();assert(not w.mesh:IsVisible() and hasText(box,'照色：黄色'))
+    toggle:click();pause();assert(w.mesh:IsVisible() and o.calls==0 and samples==n)
+    o['Output Data'].TotalVoxelNum=6;refresh();assert(not hasText(box,'照色') and w.mesh.destroyed)
+end)
+local tToggle=check('workbench control can hide and restore a cached surface independently of polish',function()
+    local panel=require('panel')
+    panel.destroyAll()
+    createdToggles={}
+    local chosen
+    local function draw(on)
+        panel.updateWorkbench(workbench,player,false,function() end,on,function(v) chosen=v end)
+    end
+    draw(true)
+    local tgl=findToggle('显示照色')
+    assert(tgl and tgl.IsOn and tgl._vis~=1,'missing workbench light toggle')
+    tgl:click(); panel.pollInputs(); assert(chosen==false and not Polish.isEnabled())
+    draw(nil); assert(tgl._vis==1)
+    draw(false); assert(not tgl.IsOn and tgl._vis~=1)
+    tgl:click(); panel.pollInputs(); assert(chosen==true and not Polish.isEnabled())
+end)
+local tBenchTools=check('workbench panel supports independent detection, surface coloring, hide/show and re-light after cut',function()
+    local panel=require('panel')
+    panel.destroyAll()
+    createdButtons,createdToggles,viewportWidgets={},{},{}
+    currentPawn=workbench
+    local o=ore(true,400,true,0)
+    o.AsGood=false
+    o.InStorage=false
+    o['Output Data'].TotalVoxelNum=10
+    workbench.CurrentVoxelWorldCtl=o
+    workbench['WBP Info Click Ore']=card
+    card['Voxel World Ctl']=o
+    refresh()
+    local btnInspect=findButton('一键检测')
+    local btnLight=findButton('表面照色')
+    assert(btnInspect and btnLight,'workbench toolbar missing detect/light buttons')
+
+    -- 工作台一键检测（同时显示信息卡和矿石上方悬浮文字）
+    btnInspect:click(); pause()
+    assert(hasText(box,'遗物：【有】') and hasText(box,'腐化：无') and hasText(box,'活化：25.0%%'),'workbench detect failed')
+    assert(#findVisibleOreTags()==1,'workbench floating tag missing after inspect')
+
+    -- 工作台显示悬浮开关即时显隐，且与柜台独立不共享
+    local tglTags=findToggle('显示悬浮',viewportWidgets[1])
+    assert(tglTags and tglTags.IsOn,'workbench show-tags toggle missing')
+    tglTags:click(); pause(); assert(#findVisibleOreTags()==0,'workbench show-tags OFF must hide immediately')
+    local savedBenchOff = cfg and loadfile('memory/settings.lua')()
+    assert(savedBenchOff and savedBenchOff.showBenchTags == false and savedBenchOff.showCounterTags == true, 'workbench toggle must not alter counter setting')
+    tglTags:click(); pause(); assert(#findVisibleOreTags()==1,'workbench show-tags ON must restore immediately')
+
+    -- 工作台表面照色
+    btnLight:click()
+    for _=1,60 do t=t+0.02; ticks[1]() end
+    pause()
+    assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible(),'workbench ore not lit')
+    assert(hasText(box,'照色：红色') and hasText(box,'遗物：【有】'),'workbench color readout missing')
+
+    -- 工作台显示照色开关隐藏/恢复
+    local tgl=findToggle('显示照色')
+    assert(tgl and tgl.IsOn and tgl._vis~=1,'workbench show-coat toggle missing')
+    tgl:click(); pause(); assert(o.CurrentVoxelWorld.mesh.destroyed or not o.CurrentVoxelWorld.mesh:IsVisible())
+    tgl:click(); pause(); assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible())
+
+    -- 切割改变体素数后旧照色自动清除，可重新照色
+    o['Output Data'].TotalVoxelNum=7
+    refresh()
+    assert(o.CurrentVoxelWorld.mesh.destroyed and not hasText(box,'照色'),'cut did not clear old coat')
+    assert(hasText(box,'遗物：【有】'),'detection readout must survive cut')
+
+    -- 重新照色并点击关闭照色
+    btnLight:click()
+    for _=1,60 do t=t+0.02; ticks[1]() end
+    pause()
+    assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible(),'re-light after cut failed')
+    btnLight:click(); pause()
+    assert(o.CurrentVoxelWorld.mesh.destroyed and not hasText(box,'照色'),'close light on bench failed')
+    assert(hasText(box,'遗物：【有】'),'detection readout lost after closing light')
+    -- 模拟工作台连续凿石 10 秒（信息卡关闭、矿石不断重算并减少体素）：必须保持 0 次 FindAllOf 全量扫描，避免卡顿
+    workbench['WBP Info Click Ore']=nil
+    local origFindAll, findAllCalls = FindAllOf, 0
+    FindAllOf = function(cls) findAllCalls = findAllCalls + 1; return origFindAll(cls) end
+    for step = 1, 100 do
+        o.Calculating = (step % 5 == 0)
+        if step % 5 == 1 then o['Output Data'].TotalVoxelNum = math.max(1, 7 - math.floor(step / 5)) end
+        t = t + 0.1
+        ticks[1]()
+    end
+    o.Calculating = false
+    FindAllOf = origFindAll
+    assert(findAllCalls == 0, 'workbench chiseling triggered full FindAllOf scan: ' .. findAllCalls)
+    workbench.CurrentVoxelWorldCtl=nil
+end)
+local tPreference=check('bench visibility survives withdrawal, a cut, re-light and a cleared shell',function()
+    local first,second=ore(false,440,false),ore(false,200,false)
+    local light=findButton('表面照色')
+    local toggle=findToggle('显示照色',viewportWidgets[1])
+    for _,o in ipairs({first,second}) do
+        o['Output Data'].TotalVoxelNum=12
+        take(o,200); light:click(); pause()
+        assert(o.CurrentVoxelWorld.mesh:IsVisible())
+        if o==first then deposit(o) end
+    end
+    toggle:click(); pause()
+    local old=samples
+    deposit(second); workbench.CurrentVoxelWorldCtl=nil; refresh()
+    local w=take(first,480); pause()
+    assert(not toggle.IsOn and not w.mesh,'withdrawal forced visible shell')
+    assert(samples==old and hasText(box,'照色：黄色'),'hidden shell lost its name or was sampled again')
+    toggle:click(); pause(); assert(w.mesh:IsVisible() and samples==old)
+    toggle:click(); pause()
+    first['Output Data'].TotalVoxelNum=8; refresh()
+    assert(not hasText(box,'照色'))
+    local previous=w.mesh
+    light:click(); pause()
+    assert(w.mesh==previous and not toggle.IsOn and hasText(box,'照色：红色'),'re-light flashed a visible mesh')
+    light:click(); pause(); assert(not hasText(box,'照色'))
+    deposit(first); w=take(second,500); pause()
+    assert(not toggle.IsOn and not w.mesh and hasText(box,'照色：黄色'),'closing one shell changed the bench preference')
+    assert(loadfile('memory/settings.lua')().benchCoatVisible==false)
+end)
+local tSettings=check('independent panel positions and false preferences round-trip together',function()
+    local panel=require('panel')
+    local counterView,benchView,onCounter,onBench
+    local updateC,updateB=panel.updateCounter,panel.updateWorkbench
+    function panel.updateCounter(ctx,p,vm,h) counterView,onCounter=vm,h;updateC(ctx,p,vm,h) end
+    function panel.updateWorkbench(ctx,p,vm,h) benchView,onBench=vm,h;updateB(ctx,p,vm,h) end
+    currentPawn=desk; refresh(); onCounter.onMove({x=0,y=0.75})
+    currentPawn=workbench; refresh(); onBench.onMove({x=0.625,y=1})
+    onBench.onTogglePin(false)
+    local saved=loadfile('memory/settings.lua')()
+    assert(saved.showCounterTags and saved.showBenchTags==false and saved.benchCoatVisible==false)
+    assert(saved.counterPosition.x==0 and saved.benchPosition.y==1)
+    panel.destroyAll(); ticks={}; createdButtons,createdToggles,viewportWidgets={},{},{}
+    package.loaded.main=nil; require('main')
+    currentPawn=desk; refresh()
+    assert(counterView.position.x==0 and counterView.position.y==0.75 and counterView.showTags)
+    currentPawn=workbench; refresh()
+    assert(benchView.position.x==0.625 and benchView.position.y==1 and not benchView.showTags)
+    local o=ore(false,200,false); o['Output Data'].TotalVoxelNum=12
+    local w=take(o,200); onBench.onToggleLight(); pause()
+    assert(benchView.coatOn==false and not w.mesh,'reload did not preserve hidden bench lighting')
+    onBench.onToggleCoat(true)
+    saved=loadfile('memory/settings.lua')()
+    assert(saved.benchCoatVisible and not saved.showBenchTags and saved.counterPosition.y==0.75 and saved.benchPosition.x==0.625)
+    panel.updateCounter,panel.updateWorkbench=updateC,updateB
+end)
+assert(tPreference and tSettings)
+
+local function gemstone(large)
+    local o=ore(true,440,false)
+    local d,w=o['Output Data'],o.CurrentVoxelWorld
+    local points={}
+    if large then
+        for x=-4,4 do for y=-4,4 do for z=-4,4 do points[#points+1]=vec(x,y,z) end end end
+        points[#points+1]=vec(5,0,0)
+        w.large=true
+    end
+    points[#points+1]=vec(large and 6 or 0,0,0)
+    local r=large and 8 or 2
+    w.CustomWorldBounds={Min=vec(-r,-r,-r),Max=vec(r+1,r+1,r+1)}
+    function w:IsCreated() return true end
+    d.TotalVoxelNum=large and 2197 or 1
+    local info={MineralName=FText('row_B'),MineralQuality=2,bAnomalyVariant=false}
+    d.ContinuousMineralVoxelGroups={{GroupId=0,VoxelPositions=points,MineralIdentificationInfo=info}}
+    return o
+end
+function api:GetBounds(w)
+    return {Min=w.CustomWorldBounds.Min}
+end
+local baseVoxels=api.GetVoxelsValueAndMaterial
+function api:GetVoxelsValueAndMaterial(out,w,positions)
+    w.reads=(w.reads or 0)+1
+    if not w.large then return baseVoxels(self,out,w,positions) end
+    for i,p in ipairs(positions) do out[i]=param({Position=p,Value=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))-6}) end
+end
+function api:IsVoxelInIdentifiedContinuousMineralGroup(d,p) return d.marked==true end
+function api:MarkContinuousMineralGroupIdentified(d,p,info)
+    assert(not d.marked and info==d.ContinuousMineralVoxelGroups[1].MineralIdentificationInfo)
+    d.marked=true
+    return true
+end
+local function marked(o) return o['Output Data'].marked end
+local function offer(...)
+    local group1=group(...)
+    function desk.VoxelWorldCtlsArrayss:Find()
+        return param({VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA={group1,group(later)}})
+    end
+    currentPawn,desk.GuestOnTable=desk,true
+    refresh()
+end
+local function newPanels()
+    require('panel').destroyAll()
+    createdButtons,createdToggles,viewportWidgets={},{},{}
+end
+local tLoupe=check('counter loupe includes inspected stock only and never calls the torch or detectors',function()
+    newPanels()
+    local first,second,stock,bench=gemstone(),gemstone(),gemstone(),gemstone()
+    later=gemstone();stock.InStorage=true;bench.AsWorkbenchTarget=true
+    desk.InspectedOre=first;first.AsWorkbenchTarget=true
+    local before=samples
+    offer(first,second,stock,bench)
+    findButton('放大镜'):click()
+    assert(not marked(first) and not marked(second),'loupe ran inside button hook')
+    refresh()
+    assert(not marked(first) and not marked(second),'observation was instantaneous')
+    refresh();refresh()
+    assert(marked(first) and first.discovered and not marked(second),'observations must be sequential')
+    pause()
+    assert(marked(first) and marked(second) and second.discovered,'displayed ore missed')
+    assert(not marked(stock) and not marked(bench) and not marked(later),'scanned a non-sale ore')
+    assert(samples==before and first.calls+second.calls==0)
+    desk.InspectedOre=nil;desk.GuestOnTable=false;refresh()
+end)
+local tLoupeBatch=check('eight displayed ores finish even when the bounds function returns no Max',function()
+    newPanels()
+    local batch={}
+    for i=1,8 do batch[i]=gemstone() end
+    offer(table.unpack(batch))
+    findButton('放大镜'):click()
+    for i=1,8 do
+        pause()
+        assert(marked(batch[i]) and batch[i].discovered,'missing discovery at slot '..i)
+    end
+    assert(findButton('放大镜') and not marked(later))
+    desk.GuestOnTable=false;refresh()
+end)
+local tBoundsRetry=check('one unready ore is skipped and a retry discovers only that ore',function()
+    newPanels()
+    local first,pending,last=gemstone(),gemstone(),gemstone()
+    local w=pending.CurrentVoxelWorld
+    local bounds=w.CustomWorldBounds
+    w.CustomWorldBounds=nil
+    offer(first,pending,last)
+    findButton('放大镜'):click()
+    pause();pause();refresh()
+    assert(first.discovered and last.discovered and not marked(pending) and not pending.discovered)
+    w.CustomWorldBounds=bounds
+    findButton('放大镜'):click()
+    pause();pause()
+    assert(marked(pending) and pending.discovered and findButton('放大镜'))
+    desk.GuestOnTable=false;refresh()
+end)
+local tLoupeStop=check('cancel, purchase, stock replacement and leaving the counter stop pending writes',function()
+    for _,action in ipairs({'cancel','buy','replace','leave','merchant'}) do
+        local o=gemstone(true)
+        offer(o);findButton('放大镜'):click();refresh()
+        local stop=findButton('取消鉴定')
+        assert(stop and not marked(o),'expected pending batch')
+        if action=='cancel' then stop:click()
+        elseif action=='buy' then deposit(o)
+        elseif action=='replace' then offer(gemstone())
+        elseif action=='leave' then currentPawn=walking
+        else desk.GuestOnTable=false end
+        for i=1,7 do refresh() end
+        assert(not marked(o) and not marked(later),action..' left pending mark')
+        desk.GuestOnTable=false;currentPawn=desk;refresh()
+        assert(findButton('放大镜'))
+    end
+end)
+local tObserveStop=check('manual lens, menus, cancel or buying during observation cannot finish the pending gem',function()
+    for _,action in ipairs({'manual','mode','pause','codex','character','buy','cancel'}) do
+        local o=gemstone()
+        offer(o);findButton('放大镜'):click();refresh()
+        local stop=findButton('取消鉴定')
+        assert(stop and not marked(o),'expected a timed observation')
+        if action=='manual' then lens.ShowingMonocle=true
+        elseif action=='mode' then lens.CurrentModeIndex=1
+        elseif action=='pause' then player.InPauseMenu=true
+        elseif action=='codex' then player.codex=true
+        elseif action=='character' then player.ViewingCharacterWindow=true
+        elseif action=='buy' then deposit(o)
+        else stop:click() end
+        pause()
+        lens.ShowingMonocle,lens.CurrentModeIndex=false,0
+        player.InPauseMenu,player.codex,player.ViewingCharacterWindow=false,false,false
+        pause()
+        assert(not marked(o) and not o.discovered and findButton('放大镜'),action..' failed to stop observation')
+        desk.GuestOnTable=false;refresh()
+    end
+end)
+local tBenchLoupe=check('bench loupe inspects the workpiece only and stops on replacement or cutting',function()
+    newPanels()
+    local selected,other=gemstone(),gemstone()
+    currentPawn=workbench;workbench.CurrentVoxelWorldCtl=selected
+    selected.AsGood=false;card['Voxel World Ctl']=other
+    workbench['WBP Info Click Ore']=card;refresh()
+    local btn=findButton('放大镜',viewportWidgets[1]);btn:click();pause()
+    assert(marked(selected) and selected.discovered and not marked(other) and not other.discovered,'storage selection overrode the workpiece')
+    for _,action in ipairs({'swap','cut','recalc','leave'}) do
+        local o=gemstone(true)
+        o.AsGood=false;currentPawn=workbench;workbench.CurrentVoxelWorldCtl=o;refresh()
+        btn:click();refresh();assert(findButton('取消鉴定'))
+        if action=='swap' then workbench.CurrentVoxelWorldCtl=other
+        elseif action=='cut' then o['Output Data'].TotalVoxelNum=1800
+        elseif action=='recalc' then o.Calculating=true
+        else currentPawn=walking end
+        for i=1,7 do refresh() end
+        assert(not marked(o) and not marked(other),action..' did not cancel bench loupe')
+    end
+end)
+local function frame()
+    t=t+1/32
+    for _,tick in ipairs(ticks) do tick() end
+end
+local tFast=check('eight large stones incur only one initial tick plus eight full serial timers',function()
+    newPanels()
+    local batch={}
+    for i=1,8 do batch[i]=gemstone(true) end
+    offer(table.unpack(batch));findButton('放大镜'):click()
+    -- 每颗需要 0.4 秒，32 Hz 下不能早于第 13 次更新完成。
+    local early,late=false,false
+    for tick=1,105 do
+        frame()
+        for i,o in ipairs(batch) do
+            if o.discovered and tick<1+13*i then early=true end
+            if not o.discovered and tick>=1+13*i then late=true end
+        end
+    end
+    local done=findButton('放大镜')
+    desk.GuestOnTable=false;refresh()
+    assert(not early,'observations overlapped')
+    assert(not late and done,'extra scan ticks between stones')
+end)
+local tKnown=check('a repeat press skips all eight known stones within one tick',function()
+    newPanels()
+    local batch={}
+    for i=1,8 do batch[i]=gemstone();batch[i]['Output Data'].marked=true end
+    offer(table.unpack(batch));findButton('放大镜'):click();frame()
+    local done=findButton('放大镜')
+    desk.GuestOnTable=false;refresh()
+    for _,o in ipairs(batch) do assert(not o.discovered and not o.CurrentVoxelWorld.reads) end
+    assert(done,'one tick per known stone')
+end)
+local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
+    for _,action in ipairs({'buy','cancel'}) do
+        newPanels()
+        local a,b,c=gemstone(),gemstone(true),gemstone()
+        offer(a,b,c);findButton('放大镜'):click()
+        for i=1,8 do frame() end
+        local prepared=b.CurrentVoxelWorld.reads
+        assert(not marked(a) and not marked(b) and not c.CurrentVoxelWorld.reads)
+        if action=='buy' then deposit(b) else findButton('取消鉴定'):click() end
+        for i=1,40 do frame() end
+        desk.GuestOnTable=false;refresh()
+        assert(prepared and not marked(b) and not b.discovered,'pending work was not prepared or discarded')
+        if action=='buy' then assert(a.discovered and c.discovered)
+        else assert(not marked(a) and not marked(c)) end
+    end
+end)
+local tNear=check('an early exposure in a large group does not scan the opposite half',function()
+    local o=gemstone(true)
+    local points=o['Output Data'].ContinuousMineralVoxelGroups[1].VoxelPositions
+    table.insert(points,42,table.remove(points))
+    local loupe=require('loupe')
+    local job=loupe.start(o,minerals,lens)
+    assert(not loupe.step(job) and job.observing)
+    assert(o.CurrentVoxelWorld.reads<=24,'too many density reads: '..o.CurrentVoxelWorld.reads)
+end)
+local tReload=check('workbench refresh after loading replaces dead controls and targets the new ore',function()
+    newPanels()
+    local before,after=gemstone(),gemstone()
+    before.AsGood,after.AsGood=false,false
+    currentPawn=workbench;workbench.CurrentVoxelWorldCtl=before;refresh()
+    local old=viewportWidgets[1]
+    assert(findButton('放大镜',old))
+    old:RemoveFromParent()
+    function old:IsValid() return false end
+    for _,list in ipairs({createdButtons,createdToggles}) do
+        for _,w in ipairs(list) do function w:IsValid() return false end end
+    end
+    currentPawn=walking;refresh()
+    currentPawn=workbench;workbench.CurrentVoxelWorldCtl=after;refresh()
+    local win=viewportWidgets[1]
+    assert(win and win~=old and win:IsInViewport(),'workbench missing after load')
+    findButton('放大镜',win):click();pause()
+    assert(marked(after) and after.discovered and not marked(before),'wrong workpiece after load')
+end)
+assert(tReload and tFast and tKnown and tPreview and tNear)
+assert(tLoupe and tLoupeBatch and tBoundsRetry and tLoupeStop and tObserveStop and tBenchLoupe)
+assert(tStorage and tIdle and tTaken and tCut and tReused and tSeparate and tFlag and tToggle and tBenchTools)
+assert(tNames and tHide and tBusy and tHiddenBuy)

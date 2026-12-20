@@ -1,0 +1,335 @@
+local M = {frameBudget=0.003}
+local SCAN_STEPS = 256
+
+local function valid(o) return o and o:IsValid() end
+
+-- FVoxelIntBox 的 Max 不包含在盒内；四周各留一格，六邻接不会跨行。
+local function gridFor(world)
+    local bounds = world.CustomWorldBounds
+    if not bounds then return end
+    local a, b = bounds.Min, bounds.Max
+    if not a or not b then return end
+    local w, h, d = b.X-a.X, b.Y-a.Y, b.Z-a.Z
+    if w <= 0 or h <= 0 or d <= 0 then return end
+    local row, plane = w+2, (w+2)*(h+2)
+    return {
+        world=world, tools=StaticFindObject('/Script/Voxel.Default__VoxelDataTools'),
+        x=a.X-1, y=a.Y-1, z=a.Z-1, w=w, h=h, d=d, row=row, plane=plane,
+        offsets={1,-1,row,-row,plane,-plane}, cells={},
+    }
+end
+
+local function index(g,p)
+    return (p.Z-g.z)*g.plane + (p.Y-g.y)*g.row + (p.X-g.x)
+end
+
+local SOLID, AIR, VISITING, SEALED, OPEN, OUTSIDE = 1, 2, 3, 4, 5, 6
+
+-- 只读取候选宝石附近及空气连通路径上的小块，按实际回传坐标缓存密度。
+local function cell(g,k)
+    local known = g.cells[k]
+    if known then return known end
+    local x, y, z = k%g.row, (k%g.plane)//g.row, k//g.plane
+    if x<1 or x>g.w or y<1 or y>g.h or z<1 or z>g.d then return OUTSIDE end
+    local x0,y0,z0 = x-(x-1)%4, y-(y-1)%4, z-(z-1)%4
+    local points, out = {}, {}
+    for iz=z0,math.min(g.d,z0+3) do
+        for iy=y0,math.min(g.h,y0+3) do
+            for ix=x0,math.min(g.w,x0+3) do
+                points[#points+1] = {X=g.x+ix,Y=g.y+iy,Z=g.z+iz}
+            end
+        end
+    end
+    g.tools:GetVoxelsValueAndMaterial(out, g.world, points)
+    assert(#out == #points, '放大镜：矿石密度读数不完整')
+    -- 函数出参里的元素要解包；分组和坐标是属性数组，下标直接返回结构体。
+    for i=1,#out do
+        local v = out[i]:get()
+        g.cells[index(g,v.Position)] = v.Value <= 0 and SOLID or AIR
+    end
+    return assert(g.cells[k], '放大镜：坐标读数缺失')
+end
+
+-- 空气必须与矿石外部相通。按面相邻，不穿过只在棱角接触的密封石壁。
+local function walkAir(g)
+    local walk = g.walk
+    local stack = walk.stack
+    local top = stack[#stack]
+    local result = SEALED
+    for _,offset in ipairs(g.offsets) do
+        local k = top+offset
+        local v = cell(g,k)
+        if v == OUTSIDE or v == OPEN then
+            result = OPEN
+            break
+        elseif v == AIR then
+            g.cells[k] = VISITING
+            stack[#stack+1] = k
+            walk.seen[#walk.seen+1] = k
+            return
+        end
+    end
+    stack[#stack] = nil
+    if result == OPEN or #stack == 0 then
+        for _,k in ipairs(walk.seen) do g.cells[k] = result end
+        g.walk = nil
+    end
+end
+
+-- 视线方向用 X/Y、Y/Z、Z/X 三个比值表示，三者相乘为 1。
+-- 排除仅擦过棱角的零宽方向，避免同一乘积换序计算时被当成一条缝。
+local function hasWidth(al,bl,cl,ah,bh,ch)
+    return al*bl*cl < 1-1e-10 and ah*bh*ch > 1+1e-10
+end
+
+-- 若先穿过 X 面，方向必须同时满足 X/Y > x/y、Z/X < z/x。
+local function crossFirst(x,y,z,al,bl,cl,ah,bh,ch)
+    al, ch = math.max(al,x/y), math.min(ch,z/x)
+    if al < ah and cl < ch and hasWidth(al,bl,cl,ah,bh,ch) then return al,ch end
+end
+
+-- 岩石投影覆盖的比值区间为 [(x-1)/y, x/(y-1)]。只留下投影两侧的方向。
+local function excludeShadow(stack,cone,i,x,y)
+    local lo,hi = math.max(0,x-1)/y, y>1 and x/(y-1) or math.huge
+    if cone[i] < lo then
+        local left = {table.unpack(cone)}
+        left[i+3], cone[i] = lo, lo
+        stack[#stack+1] = left
+    end
+    if cone[i+3] > hi then
+        local right = {table.unpack(cone)}
+        right[i], cone[i+3] = hi, hi
+        stack[#stack+1] = right
+    end
+end
+
+-- 每次沿一条可行的直线走到第一处遮挡，一次排除被这格岩石挡住的所有视线。
+local function trace(g,k,cone)
+    local al,bl,cl,ah,bh,ch,dx,dy,dz = table.unpack(cone)
+    if not hasWidth(al,bl,cl,ah,bh,ch) then return end
+    local x,y,z = 1,0.5,0.5
+    while true do
+        local lo,hi = crossFirst(x,y,z,al,bl,cl,ah,bh,ch)
+        if lo then
+            al,ch = lo,hi
+            x,k = x+1,k+dx
+        else
+            lo,hi = crossFirst(y,z,x,bl,cl,al,bh,ch,ah)
+            if lo then
+                bl,ah = lo,hi
+                y,k = y+1,k+dy
+            else
+                z,k = z+1,k+dz
+            end
+        end
+        local v = cell(g,k)
+        if v == OUTSIDE then return true end
+        if v == SOLID or v == SEALED then
+            excludeShadow(g.sight,cone,1,x,y)
+            excludeShadow(g.sight,cone,2,y,z)
+            excludeShadow(g.sight,cone,3,z,x)
+            return
+        end
+    end
+end
+
+-- 以露出面的中心为起点，沿法线向外，两个侧向各有正负两种选择。
+local function lineOfSight(g,n,face)
+    if not g.sight then
+        local offsets, inf = g.offsets, math.huge
+        local u,v = offsets[(face+1)%6+1],offsets[(face+3)%6+1]
+        g.sight = {}
+        for i=-1,1,2 do for j=-1,1,2 do
+            g.sight[#g.sight+1] = {0,0,0,inf,inf,inf,offsets[face],i*u,j*v}
+        end end
+    end
+    if trace(g,n,table.remove(g.sight)) then g.sight = nil; return true end
+    if #g.sight == 0 then g.sight = nil; return false end
+end
+
+local function exposed(g,k)
+    if cell(g,k) ~= SOLID then return false end
+    for face=g.face or 1,6 do
+        local n = k+g.offsets[face]
+        local v = cell(g,n)
+        if v == OUTSIDE then g.face = nil; return true end
+        if v == OPEN then
+            local visible = lineOfSight(g,n,face)
+            if visible == nil then g.face = face; return nil end
+            if visible then g.face = nil; return true end
+        elseif v == AIR then
+            g.face = face
+            g.cells[n] = VISITING
+            g.walk = {stack={n},seen={n}}
+            return nil
+        end
+    end
+    g.face = nil
+    return false
+end
+
+function M.start(ore,minerals,lens)
+    local job = {ore=ore, minerals=minerals, lens=lens, identified=0, group=1, cursor=1}
+    local world, data = ore.CurrentVoxelWorld, ore['Output Data']
+    if ore.Calculating or not valid(world) or not valid(data) or not world:IsCreated() then
+        job.skipped = true
+        return job
+    end
+    job.worldId, job.dataId = world:GetAddress(), data:GetAddress()
+    job.total = data.TotalVoxelNum
+    job.voxel = StaticFindObject('/Script/Voxel.Default__VoxelGCMC')
+    job.groups = #data.ContinuousMineralVoxelGroups
+    if job.groups == 0 and job.total > 0 then job.skipped = true end
+    job.game = StaticFindObject('/Script/Engine.Default__GameplayStatics')
+    return job
+end
+
+-- BP_Monocle.StartObserve 按 MineralQuality 选择基础时长，再应用鉴定速度。
+local duration = {[0]=0.4, 0.4, 0.4, 0.6, 1.1, 1.5, 2.5}
+local function observe(job,info,target)
+    local base = assert(duration[info.MineralQuality], '放大镜：未知矿物品质')
+    local talent = StaticFindObject('/Script/GCMC.Default__TalentTreeLibrary')
+    local seconds = talent:ScaleDurationBySpeedAttribute(job.lens, base, FName('IdentifySpeed'), 0.7)
+    target.finish = job.game:GetTimeSeconds(job.lens)+seconds
+    job.observing = target
+end
+
+local function isGem(job,group)
+    local name = group.MineralIdentificationInfo.MineralName:ToString()
+    local material = job.minerals:FindRow(name)
+    assert(material, '放大镜：未找到矿物表行')
+    return material.GemRank > 0
+end
+
+-- 只在提交的这一刻借用镜片。结构体是原位引用，保存字段值才能还原手动目标。
+local function identify(job,data,p,info)
+    local lens = job.lens
+    local oldOre = lens.TraceVoxelWorldCtl
+    local pos, current = lens.CurrentPosition, lens.CurrentIdentification
+    local oldPos = {X=pos.X, Y=pos.Y, Z=pos.Z}
+    local oldInfo = {
+        MineralName=FName(current.MineralName:ToString()),
+        MineralQuality=current.MineralQuality,
+        bAnomalyVariant=current.bAnomalyVariant,
+    }
+    local ok, err = pcall(function()
+        assert(lens.OnComplete_B2BD0E944782159759875B9CC8CEC324, '放大镜：找不到原版鉴定事件')
+        lens.TraceVoxelWorldCtl = job.ore
+        lens.CurrentPosition = p
+        lens.CurrentIdentification = info
+        -- 完成事件在标记失败时仍会触发图鉴和异常。先让原版接受这一组；事件内的同组标记不会重复写入。
+        assert(job.voxel:MarkContinuousMineralGroupIdentified(data,p,info), '放大镜：原版未接受此处的鉴定')
+        lens:OnComplete_B2BD0E944782159759875B9CC8CEC324()
+    end)
+    lens.TraceVoxelWorldCtl = valid(oldOre) and oldOre or nil
+    lens.CurrentPosition = oldPos
+    lens.CurrentIdentification = oldInfo
+    if not ok then error(err,0) end
+    job.identified = job.identified+1
+end
+
+-- 跨帧只存分组、下标和格子编号。开始观察和提交时均从当前矿石重新取结构体。
+local function resolveTarget(job,data,groups,target)
+    local group = groups[target.group]
+    local points = group.VoxelPositions
+    if group.GroupId ~= target.id or target.slot > #points then job.skipped = true; return end
+    local p = points[target.slot]
+    if index(job.grid,p) ~= target.cell then job.skipped = true; return end
+    if not job.voxel:IsVoxelInIdentifiedContinuousMineralGroup(data,p) then
+        return p,group.MineralIdentificationInfo
+    end
+end
+
+local function inspectGroup(job,data,group,points,count)
+    local p
+    if job.groupId == nil then
+        if count == 0 or not isGem(job,group) then return true end
+        p = points[1]
+        if job.voxel:IsVoxelInIdentifiedContinuousMineralGroup(data,p) then return true end
+        job.groupId = group.GroupId
+    end
+    if not job.grid then
+        job.grid = gridFor(job.ore.CurrentVoxelWorld)
+        if not job.grid then job.skipped = true; return false end
+    end
+    local g = job.grid
+    local slot = job.cursor
+    -- 大分组先看首尾，再顺序查中间，便于连续复用附近的密度读数。
+    if count > SCAN_STEPS and slot > 1 then
+        slot = slot == 2 and count or slot-1
+    end
+    if not g.candidate then g.candidate = index(g,p or points[slot]) end
+    local hit = exposed(g,g.candidate)
+    if hit == nil then return false end
+    local k = g.candidate
+    g.candidate = nil
+    if hit then
+        job.ready = {group=job.group,id=job.groupId,slot=slot,cell=k}
+        return true
+    end
+    job.cursor = job.cursor+1
+    return job.cursor > count
+end
+
+local function scan(job,data,groups,deadline)
+    local group, points, count
+    for _=1,SCAN_STEPS do
+        if not group then
+            group = groups[job.group]
+            if job.groupId ~= nil and group.GroupId ~= job.groupId then job.skipped = true; return end
+            points = group.VoxelPositions
+            count = #points
+        end
+        if job.grid and job.grid.walk then
+            walkAir(job.grid)
+        elseif inspectGroup(job,data,group,points,count) then
+            job.group, job.cursor, job.groupId = job.group+1, 1, nil
+            group = nil
+        end
+        if job.skipped or job.ready or job.group > job.groups or os.clock() >= deadline then return end
+    end
+end
+
+-- 第二个返回值表示本矿已找完，只剩计时，柜台可用空闲时间预找下一块。
+function M.step(job,deadline,preview)
+    local ore = job.ore
+    if job.skipped or not valid(ore) or ore.InStorage or ore.Calculating then
+        job.skipped = true
+        return true
+    end
+    local world, data = ore.CurrentVoxelWorld, ore['Output Data']
+    if not valid(world) or world:GetAddress() ~= job.worldId or not world:IsCreated()
+        or not valid(data) or data:GetAddress() ~= job.dataId or data.TotalVoxelNum ~= job.total then
+        job.skipped = true
+        return true
+    end
+    local active = job.observing
+    local waiting = active and job.game:GetTimeSeconds(job.lens) < active.finish
+    if (waiting or preview) and job.ready then return false end
+    if waiting and job.group > job.groups then return false,true end
+    local groups = data.ContinuousMineralVoxelGroups
+    if #groups ~= job.groups then job.skipped = true; return true end
+    if active and not waiting then
+        local p,info = resolveTarget(job,data,groups,active)
+        if job.skipped then return true end
+        job.observing = nil
+        if p then identify(job,data,p,info) end
+    end
+    if not job.ready and job.group <= job.groups then
+        scan(job,data,groups,deadline or os.clock()+M.frameBudget)
+        if job.skipped then return true end
+    end
+    -- 可以预找一个露头，但上一颗结束后才能开始下一颗的原版计时。
+    if job.ready and not preview and not job.observing then
+        local target = job.ready
+        job.ready = nil
+        local p,info = resolveTarget(job,data,groups,target)
+        if job.skipped then return true end
+        if p then observe(job,info,target) end
+    end
+    if job.ready or job.group <= job.groups then return false end
+    if job.observing then return false,true end
+    return true
+end
+
+return M
