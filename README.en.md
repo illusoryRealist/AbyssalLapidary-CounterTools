@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.4.0**.
+Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.5.0**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -15,6 +15,7 @@ Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.4.0**.
 - **Whetstone polish-all**: after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
 - **Precision chisel auto-stop**: on the workbench (enabled by default), holding the precision chisel locks the selected voxel so repeated strikes stay on that cell. Each strike keeps vanilla damage, timing, and durability; the lock stops automatically when the cell is chiseled through or the mouse button is released. Ordinary chisels, drills, and whetstones are unaffected.
 - **Hand drill precision mode**: when enabled on the workbench, holding the hand drill performs only one strike per press, stops automatically after the hit, and allows another strike after releasing the mouse button. Other tools are unaffected.
+- **Merchant purchase toolbar**: appears when the tea merchant or hardware store item window is open. The draggable toolbar offers a "Max Quantity" toggle and a "Buy All" button. With Max Quantity enabled, selecting an item buys its full stock once; Buy All first shows the total cost and, after confirmation, buys every in-stock item at maximum quantity, stopping if the balance is insufficient or stock changes. The counter toolbar returns when the shop window closes. The toolbar position and Max Quantity setting are saved.
 - **Shared status line**: the bottom line of the toolbar shows status messages, polish progress, and missing-tool hints, color-coded for normal, complete, and warning states.
 - **Automatic loupe identification**: identifies visible gems and mineral outcrops on the current ore one by one, keeping vanilla observation time and skill bonuses and triggering the codex, merchant investigation, and anomaly events normally; reports checked stones, newly identified count, and "no new outcrop" results; names the open window blocking a run when applicable; can be cancelled at any time.
 
@@ -22,8 +23,8 @@ Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.4.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.4.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.4.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.5.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.5.0.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -46,6 +47,7 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
 - Polish-all keeps the vanilla ~8% damage floor and does not repair gems to 0%.
 - Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop and hand drill precision mode depend on internal interfaces for Build 27375866 and may need updating after a game patch.
+- The merchant purchase toolbar supports the tea merchant and hardware store only.
 - Check `GCMC\Binaries\Win64\ue4ss\UE4SS.log` for lines tagged `[CounterTools]`.
 
 ## License

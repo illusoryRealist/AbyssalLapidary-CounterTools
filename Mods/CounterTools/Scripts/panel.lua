@@ -352,6 +352,7 @@ local function syncLoupeButton(ui, vm)
 end
 
 local nextInputPoll = 0
+local shopUI, shopPosNorm
 local function ensureHooks()
     if hooksReady then return end
     loadAsset(PATH_BUTTON)
@@ -383,6 +384,7 @@ end
 function M.pollInputs(busy)
     pollDragHandle(counterUI)
     pollDragHandle(workbenchUI)
+    pollDragHandle(shopUI)
     -- 连续凿石期间只降频轮询兜底，点击事件和拖动仍每帧响应。
     if busy then
         local now = os.clock()
@@ -1104,7 +1106,111 @@ function M.setLogger(fn)
     if type(fn) == 'function' then logFn = fn end
 end
 
+local function closeShop()
+    if not shopUI then return end
+    for _,k in ipairs(shopUI.buttons) do btnCallbacks[k]=nil end
+    if shopUI.tglAlwaysRec then
+        for k,rec in pairs(tglCallbacks) do
+            if rec==shopUI.tglAlwaysRec then tglCallbacks[k]=nil end
+        end
+    end
+    if valid(shopUI.win) then shopUI.win:RemoveFromParent() end
+    shopUI=nil
+end
+
+local function shopButton(ui,ctx,player,win,parent,label,width,cmd)
+    local outer,btn=makeButton(ctx,player,win,label,width,30,function()
+        local fn=ui.action
+        if fn then fn(cmd) end
+    end)
+    ui.buttons[#ui.buttons+1]=addr(btn)
+    addHChild(parent,outer,0,5,2)
+    return btn
+end
+
+local function shopHandle(ui,ctx,player,win,bar)
+    local outer,handleBtn=makeButton(ctx,player,win,DRAG_HANDLE_LABEL,DRAG_HANDLE_WIDTH,30,nil)
+    ui.handleBtn=handleBtn
+    addHChild(bar,outer,0,4,2)
+end
+
+local function buildShopMain(ui,ctx,player,win,root,vm)
+    local bar=spawnWidget('/Script/UMG.HorizontalBox',win)
+    bar:SetVisibility(VIS_SELF_INVIS)
+    addVChild(root,bar,0,0)
+    shopHandle(ui,ctx,player,win,bar)
+    local tgl,rec=makeToggle(ctx,player,'最大数量',vm.alwaysMax,function(on)
+        local fn=ui.action
+        if fn then fn(on and 'alwaysMaxOn' or 'alwaysMaxOff') end
+    end)
+    ui.tglAlways,ui.tglAlwaysRec=tgl,rec
+    addHChild(bar,tgl,0,8,2)
+    shopButton(ui,ctx,player,win,bar,'购买全部',80,'buyAll')
+end
+
+local function buildShopConfirm(ui,ctx,player,win,root,vm)
+    ui.confirmText=makeText(ctx,player,vm.confirmText or '',PATH_STYLE_SS,COL.parchment)
+    addVChild(root,ui.confirmText,4,4)
+    local act=spawnWidget('/Script/UMG.HorizontalBox',win)
+    act:SetVisibility(VIS_SELF_INVIS)
+    addVChild(root,act,2,0)
+    ui.cancel=shopButton(ui,ctx,player,win,act,'取消',64,'confirmCancel')
+    ui.confirmBtn=shopButton(ui,ctx,player,win,act,'确定',64,'confirmPay')
+end
+
+local function createShopUI(ctx,player,vm,kind)
+    ensureHooks()
+    local win,root=createToolbarShell(ctx,player,8,5,8,5,DEFAULT_PANEL_X,DEFAULT_PANEL_Y,600,VIS_VISIBLE)
+    local ui={win=win,root=root,ctx=ctx,player=player,playerId=addr(player),buttons={},
+        posNorm=parsePosition(vm.position) or shopPosNorm,lastX=DEFAULT_PANEL_X,lastY=DEFAULT_PANEL_Y,
+        dragging=nil,visible=true,action=nil,handlers={},kind=kind}
+    ui.handlers.onMove=function(pos)
+        local p=parsePosition(pos)
+        if p then shopPosNorm=p end
+        if ui.onMove then ui.onMove(pos) end
+    end
+    if kind=='confirm' then
+        buildShopConfirm(ui,ctx,player,win,root,vm)
+    else
+        buildShopMain(ui,ctx,player,win,root,vm)
+    end
+    return ui
+end
+
+local function updateShopMain(ui,vm)
+    local want=vm.alwaysMax and true or false
+    if ui.tglAlwaysRec and ui.tglAlwaysRec.lastOn~=want then
+        ui.tglAlwaysRec.lastOn=want
+        pcall(function() ui.tglAlways:SetIsOn(want,false,false) end)
+    end
+end
+
+local function updateShopConfirm(ui,vm)
+    setText(ui.confirmText,vm.confirmText or '')
+    pcall(function() ui.confirmBtn:SetIsEnabled(vm.confirmCanPay and true or false) end)
+end
+
+function M.updateShop(ctx,player,vm,action,handlersOrOnMove)
+    if not vm or vm.hidden then closeShop(); return end
+    local handlers
+    if type(handlersOrOnMove)=='function' then handlers={onMove=handlersOrOnMove}
+    elseif type(handlersOrOnMove)=='table' then handlers=handlersOrOnMove
+    else handlers={} end
+    local kind=vm.screen or 'main'
+    if needsToolbar(shopUI,player) or shopUI.kind~=kind then
+        closeShop()
+        shopUI=createShopUI(ctx,player,vm,kind)
+    end
+    local ui=shopUI
+    ui.ctx,ui.player,ui.action,ui.onMove = ctx,player,action,handlers.onMove
+    syncPanelPosition(ui,vm)
+    if kind=='confirm' then updateShopConfirm(ui,vm)
+    elseif kind=='main' then updateShopMain(ui,vm) end
+end
+
 function M.destroyAll()
+    closeShop()
+    shopPosNorm=nil
     destroyToolbar(counterUI)
     destroyToolbar(workbenchUI)
     counterUI, workbenchUI = nil, nil
@@ -1113,6 +1219,8 @@ function M.destroyAll()
 end
 
 function M._resetForTest()
+    closeShop()
+    shopPosNorm=nil
     btnCallbacks = {}
     tglCallbacks = {}
     hooksReady = false

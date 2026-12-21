@@ -277,7 +277,7 @@ end
 local a,b,stored,later=ore(true, 100, false),ore(false, 200, true),ore(true, 300, false),ore(false, 400, false)
 stored.InStorage=true
 local function group(...) return {VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA={...}} end
-local guest=obj()
+local guest=obj({GetFName=function() return {ToString=function() return 'OreMerchant' end} end})
 
 local currentPawn = obj({GetClass=function() return obj({GetFullName=function() return 'BP_PlayerCharacter_C' end}) end})
 local desk = obj({
@@ -1668,6 +1668,63 @@ assert(check('workbench drill alone rearms on quick release and permits continuo
     drill:click();refresh();h.state=4;player.down=true
     hit.post(param(api),param(h.tool));assert(not h.stop and h.state==4)
     player.down=false;h.state=3;currentPawn=walking;refresh()
+end))
+assert(check('tea merchant toolbar replaces ore controls and persists shop state through main settings',function()
+    newPanels()
+    local panel=require('panel')
+    local realShop=panel.updateShop
+    local shopVM,shopMove
+    function panel.updateShop(ctx,p,vm,a,h)
+        shopVM=vm
+        shopMove=type(h)=='table' and h.onMove or h
+        return realShop(ctx,p,vm,a,h)
+    end
+    local original=guest.GetFName
+    function guest:GetFName() return {ToString=function() return 'ItemMerchant_Tea' end} end
+    local page=obj({WindowState=2,['Override Item Array']=true,['Item Array']={}})
+    local win=obj({Page_Inventory=page,IsInViewport=function() return true end})
+    desk['WBP Character Window']=win
+    player.ViewingCharacterWindow,player.WBP_CharacterWindow=true,win
+    offer()
+    assert(findButton('购买全部') and not findButton('上次购买') and not findButton('一键检测'))
+    assert(shopMove,'merchant panel did not receive its position handler')
+    shopMove({x=0.25,y=0.5});refresh()
+    local saved=loadfile('memory/settings.lua')()
+    assert(type(saved.shopAlwaysMax)=='boolean' and saved.shopLast==nil and saved.shopRecords==nil and saved.shopSchemes==nil and saved.drillEnabled~=nil and saved.shopMode==nil)
+    assert(saved.shopPosition.x==0.25 and saved.shopPosition.y==0.5 and shopVM.position.x==0.25 and shopVM.position.y==0.5)
+    page.WindowState=9;refresh()
+    assert(findButton('一键检测') and not viewportWidgets[1]._removed)
+    guest.GetFName=original
+    panel.updateShop=realShop
+    desk['WBP Character Window']=nil
+    player.ViewingCharacterWindow,player.WBP_CharacterWindow=false,nil;currentPawn=walking;refresh()
+end))
+assert(check('merchant panel hides counter tags and card readout, then restores them when closed',function()
+    newPanels();own({relic=true})
+    local g1,g2=gemstone(),gemstone()
+    local previousCard=card['Voxel World Ctl']
+    card['Voxel World Ctl']=g1;desk.WBP_InfoClickOre=card
+    offer(g1,g2)
+    findButton('一键检测',viewportWidgets[1]):click();refresh()
+    assert(#findVisibleOreTags()==2 and hasText(box,'遗物'),'counter overlays missing before merchant opened')
+    local original=guest.GetFName
+    function guest:GetFName() return {ToString=function() return 'ItemMerchant_Tea' end} end
+    local page=obj({WindowState=2,['Override Item Array']=true,['Item Array']={}})
+    local win=obj({Page_Inventory=page,IsInViewport=function() return true end})
+    desk['WBP Character Window']=win
+    player.ViewingCharacterWindow,player.WBP_CharacterWindow=true,win
+    refresh()
+    assert(findButton('购买全部'),'merchant panel missing')
+    assert(#findVisibleOreTags()==0,'ore tags stayed visible behind merchant panel')
+    assert(not hasText(box,'遗物'),'card readout stayed visible behind merchant panel')
+    page.WindowState=9;refresh()
+    assert(findButton('一键检测') and #findVisibleOreTags()==2 and hasText(box,'遗物'),'counter overlays did not restore')
+    guest.GetFName=original
+    card['Voxel World Ctl']=previousCard
+    desk['WBP Character Window']=nil
+    player.ViewingCharacterWindow,player.WBP_CharacterWindow=false,nil
+    currentPawn=walking;desk.GuestOnTable=false;refresh()
+    own({relic=true,corruption=true,activation=true,light=true})
 end))
 assert(tAccess and tNoTools and tPrecision)
 assert(tDrill and tPersistent)

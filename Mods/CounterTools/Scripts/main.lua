@@ -4,6 +4,7 @@ local Polish = require('polish')
 local Precision = require('precision')
 local Panel = require('panel')
 local Tools = require('tools')
+local Shop = require('shop')
 
 local GROUPS = 'VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA'
 local ORES = 'VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA'
@@ -15,7 +16,8 @@ local showCounterTags = true
 local showBenchTags = true
 local counterCoatVisible, benchCoatVisible = true, true
 local precisionEnabled, drillEnabled = true, false
-local counterPosition, benchPosition
+local counterPosition, benchPosition, shopPosition
+local shopActive = false
 local lastBenchCount, benchBusyUntil = nil, 0
 local refreshUI
 local tempStatus, tempStatusUntil = nil, 0
@@ -80,6 +82,7 @@ local function loadSettings()
         if not chunk then return end
         local cfg = chunk()
         if type(cfg) == 'table' then
+            Shop.load(cfg)
             local legacy = cfg.showTags
             if legacy == nil then legacy = cfg.pinInfo end
             if cfg.showCounterTags ~= nil then
@@ -97,7 +100,7 @@ local function loadSettings()
             Polish.setEnabled(cfg.polishEnabled == true)
             drillEnabled = cfg.drillEnabled == true
             if cfg.precisionEnabled ~= nil then precisionEnabled = cfg.precisionEnabled end
-            counterPosition, benchPosition = cfg.counterPosition, cfg.benchPosition
+            counterPosition, benchPosition, shopPosition = cfg.counterPosition, cfg.benchPosition, cfg.shopPosition
         end
     end)
 end
@@ -111,9 +114,9 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition))
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings())
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -1203,6 +1206,9 @@ local workbenchHandlers = {
     end,
     onToggleCoat = onToggleCoat,
 }
+local shopHandlers = {
+    onMove = function(pos) shopPosition = pos; saveSettings() end,
+}
 
 refreshUI = function()
     local mode, station, player = detectStation()
@@ -1216,7 +1222,10 @@ refreshUI = function()
         loupe = nil
         activeMode = mode
         if mode ~= 'counter' then
+            Shop.update(nil)
+            Panel.updateShop(nil)
             Panel.hideCounter()
+            shopActive = false
         end
         if mode ~= 'workbench' then
             Panel.hideWorkbench()
@@ -1234,6 +1243,21 @@ refreshUI = function()
         cachedCard, nextSearch = nil, 0
     end
     if mode == 'counter' and valid(station) and valid(player) then
+        local who = station.GuestOnTable and player.ViewingCharacterWindow and merchant(station) or nil
+        local shop = Shop.update(station,player,who,saveSettings)
+        if shop then shop.position = shopPosition end
+        Panel.updateShop(station,player,shop,Shop.action,shopHandlers)
+        if shop then
+            if not shopActive then
+                shopActive = true
+                Panel.hideCounter()
+                Panel.hideOreTags()
+                if selected then Panel.clearCardReadout(); selected = nil end
+                if loupe then loupe = nil end
+            end
+            return
+        end
+        shopActive = false
         Panel.updateCounter(station, player, buildCounterViewModel(), counterHandlers)
     elseif mode == 'workbench' and valid(station) and valid(player) then
         -- 打开仓库查看另一块矿石时，工作台的实际加工对象不变。
@@ -1323,15 +1347,15 @@ local function tick()
         end
         guarded(prunePurchases,now)
         guarded(refreshUI)
-        guarded(updateCard)
+        if not shopActive then guarded(updateCard) end
     end
-    if (activeMode == 'counter' and showCounterTags and session and (session.scanned or session.lit))
+    if (activeMode == 'counter' and showCounterTags and session and (session.scanned or session.lit) and not shopActive)
         or (activeMode == 'workbench' and showBenchTags) then
         guarded(updateFloatingTags)
     end
     if session and session.light then guarded(advance) end
     if benchJob then guarded(advanceBench) end
-    if loupe then
+    if loupe and not shopActive then
         local ok, err = pcall(advanceLoupe)
         if not ok then
             loupe = nil
