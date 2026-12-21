@@ -839,4 +839,34 @@ local t14 = check('no valid sample position never reports finished/pristine', fu
     assert(comp.extraCalls == 0, 'no patch means no extra Scrub attempts')
 end)
 
-assert(t0 and t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13 and t14)
+local t15 = check('completion log repeats only after real new extra repairs', function()
+    Polish._resetForTest()
+    Polish.tryAttach()
+    Polish.setEnabled(true)
+    local stone = makeStone()
+    local station = makeStation(vec(2, 0, 0), vec(1, 0, 0))
+    local comp = makeScrubComp('BP_Tool_Whetstone_C', 12.0)
+    local oreData = obj()
+    local details = whetstoneDetails()
+    for i = 1, 40 do stroke(comp, station, stone, oreData, details, i) end
+    assert(Polish.getStatus().finished == true)
+    local completes = countLogs('全抛完成')
+    assert(completes >= 1, 'missing initial completion log')
+    -- 仅当前擦拭点有新损伤：原版会修复，其他采样面没有额外修复。
+    stone.localDamagePoint = vec(2, 0, 0)
+    stone.localDamageRadius = 0.5
+    stone.faces[1].dmg = 100
+    for i = 41, 90 do stroke(comp, station, stone, oreData, details, i) end
+    assert(countLogs('全抛完成') == completes, 'completion log repeated without new extra repairs')
+    -- 其他面真正产生额外修复后，再次完成应只新增一次完成日志。
+    stone.localDamagePoint, stone.localDamageRadius = nil, nil
+    stone.faces[1].dmg = 100
+    stone.faces[3].dmg = 150
+    local before = comp.extraCalls
+    for i = 91, 240 do stroke(comp, station, stone, oreData, details, i) end
+    assert(comp.extraCalls > before, 'new damage did not trigger extra repairs')
+    assert(countLogs('全抛完成') == completes + 1,
+        'new completion logged ' .. tostring(countLogs('全抛完成') - completes) .. ' times')
+end)
+
+assert(t0 and t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13 and t14 and t15)

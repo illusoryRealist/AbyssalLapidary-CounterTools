@@ -1340,6 +1340,84 @@ assert(check('eight exposed rank-zero ores are inspected and a repeat scan has n
     desk.GuestOnTable=false;refresh()
     assert(count==8 and done,'rank-zero discoveries: '..count)
 end))
+local tHints=check('disabled tool buttons explain why and detection lists owned channels',function()
+    newPanels();own({})
+    local o=gemstone();o.CurrentVoxelWorld.CustomWorldBounds.Max=vec(2,2,2)
+    offer(o);t=t+2;refresh()
+    local win=viewportWidgets[1]
+    assert(hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'missing disabled tool hint')
+    t=t+2;own({relic=true});refresh()
+    assert(not hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint did not follow purchase')
+    findButton('一键检测',win):click();refresh()
+    assert(hasText(win,'已检测 1 块（遗物）'),'missing detector channel scope')
+    local realGet=api.GetNumOfItem
+    function api:GetNumOfItem() error('mock inventory read failure',0) end
+    local cap,oldPrint={},print
+    print=function(m) cap[#cap+1]=m end
+    t=t+4;refresh()
+    print=oldPrint
+    api.GetNumOfItem=realGet
+    local logged=false
+    for _,m in ipairs(cap) do if tostring(m):find('读取已购工具失败',1,true) then logged=true end end
+    assert(logged and hasText(win,'检测工具读取失败，详见日志'),'missing read failure hint')
+    desk.GuestOnTable=false;currentPawn=walking;refresh();newPanels();own({})
+    local w=gemstone();w.AsGood=false;workbench.CurrentVoxelWorldCtl=w
+    workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=w
+    currentPawn=workbench;refresh()
+    local bw=viewportWidgets[1]
+    assert(hasText(bw,'未拥有检测工具') and hasText(bw,'未拥有手电'),'workbench tool hint missing')
+    own({relic=true,corruption=true,activation=true,light=true});t=t+2;refresh()
+    assert(not hasText(bw,'未拥有检测工具') and not hasText(bw,'未拥有手电'),'workbench hints did not clear')
+    currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;refresh()
+end)
+local tStale=check('cutting marks historical detection as before-cut and re-detection clears it',function()
+    newPanels();own({relic=true,corruption=true,activation=true,light=true})
+    local o=gemstone();o.AsGood=false;o['Output Data'].TotalVoxelNum=20
+    workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
+    currentPawn=workbench;refresh()
+    local win=viewportWidgets[1]
+    local tags=findToggle('显示悬浮',win);local changedTags=false
+    if tags and not tags.IsOn then tags:click();refresh();changedTags=true end
+    findButton('一键检测',win):click();pause()
+    assert(hasText(box,'遗物：【有】') and not hasText(box,'切割前读数'),'initial detection readout wrong')
+    local shown=false
+    for _,tag in ipairs(findVisibleOreTags()) do if hasText(tag,'遗物:【有】') then shown=true end end
+    assert(shown,'missing workbench floating detection tag')
+    o['Output Data'].TotalVoxelNum=19;refresh();pause()
+    assert(hasText(box,'遗物：【有】') and hasText(box,'切割前读数，可重新检测'),'missing stale card note')
+    local staleTag=false
+    for _,tag in ipairs(findVisibleOreTags()) do if hasText(tag,'切割前读数') then staleTag=true end end
+    assert(staleTag,'missing stale floating note')
+    findButton('一键检测',win):click();pause()
+    assert(not hasText(box,'切割前读数') and not hasTag('切割前读数'),'re-detection did not clear stale mark')
+    if changedTags then findToggle('显示悬浮',viewportWidgets[1]):click();refresh() end
+    currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;desk.GuestOnTable=false;refresh()
+end)
+local tBlocked=check('loupe names the exact open window that blocks automatic identification',function()
+    newPanels();own({relic=true,corruption=true,activation=true,light=true})
+    local o=gemstone();offer(o)
+    local output,old={},print
+    print=function(s) output[#output+1]=s end
+    for _,case in ipairs({{'InPauseMenu','请关闭暂停菜单后再鉴定'},{'ViewingCharacterWindow','请关闭角色窗口后再鉴定'},{'codex','请关闭图鉴后再鉴定'}}) do
+        player[case[1]]=true
+        findButton('放大镜'):click();refresh()
+        player[case[1]]=false
+        assert(output[#output] and output[#output]:find(case[2],1,true),'missing specific block message: '..case[2])
+    end
+    print=old;desk.GuestOnTable=false;refresh()
+end)
+local tDiag=check('successful scans and manual checks after them do not spam diagnostics',function()
+    newPanels();own({relic=true,corruption=true,activation=true,light=true})
+    local o=gemstone();offer(o)
+    local output,old={},print
+    print=function(s) if s:find('手动鉴定对照',1,true) or s:find('放大镜阶段',1,true) then output[#output+1]=s else old(s) end end
+    findButton('放大镜'):click()
+    for i=1,8 do refresh() end
+    local hook=assert(hooks['/Game/AGCMC/CharacterAndItem/Goggle/BP_Monocle.BP_Monocle_C:OnComplete_B2BD0E944782159759875B9CC8CEC324'])
+    lens.TraceVoxelWorldCtl=o;lens.ShowingMonocle=true;hook.pre(param(lens));lens.ShowingMonocle=false
+    print=old;desk.GuestOnTable=false;refresh()
+    assert(o.discovered and #output==0,'unexpected diagnostic output after successful scan')
+end)
 local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
     for _,action in ipairs({'buy','cancel'}) do
         newPanels()
@@ -1432,7 +1510,7 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     currentPawn=workbench;workbench.CurrentVoxelWorldCtl=nil;refresh()
     local polish=findToggle('抛光石全抛')
     if not polish.IsOn then polish:click();refresh() end
-    local precision=findToggle('精密小凿单区')
+    local precision=findToggle('精密小凿自动停止')
     assert(precision and precision.IsOn,'precision should initially be on')
     precision:click();refresh()
     local saved=loadfile('memory/settings.lua')()
@@ -1448,10 +1526,10 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     currentPawn=workbench;refresh()
     polish=findToggle('抛光石全抛')
     assert(Polish.isEnabled() and polish.IsOn,'polish did not restore')
-    precision=findToggle('精密小凿单区');assert(not precision.IsOn,'disabled precision was lost')
+    precision=findToggle('精密小凿自动停止');assert(not precision.IsOn,'disabled precision was lost')
     precision:click();refresh()
     polish:click();refresh();restart();refresh()
-    assert(findToggle('精密小凿单区').IsOn,'enabled precision was lost')
+    assert(findToggle('精密小凿自动停止').IsOn,'enabled precision was lost')
     assert(not Polish.isEnabled() and not findToggle('抛光石全抛').IsOn,'disabled polish was lost')
     assert(loadfile('memory/settings.lua')().counterCoatVisible==true)
 end)
@@ -1512,7 +1590,7 @@ local tPrecision=check('workbench tick releases a precision stop on toggle off, 
     local o=gemstone();local w=o.CurrentVoxelWorld
     o.AsGood=false;workbench.CurrentVoxelWorldCtl=o
     currentPawn=workbench;refresh()
-    local sw=findToggle('精密小凿单区');assert(sw and sw.IsOn)
+    local sw=findToggle('精密小凿自动停止');assert(sw and sw.IsOn)
     local target=obj({CT_TargetX=0,CT_TargetY=0,CT_TargetZ=0,CT_TargetBusy=0,ticking=true})
     function target:HasPrecisionTarget() return true end
     function target:IsComponentTickEnabled() return self.ticking end
@@ -1549,3 +1627,4 @@ assert(tReload and tFast and tKnown and tPreview and tNear)
 assert(tLoupe and tLoupeBatch and tBoundsRetry and tLoupeStop and tObserveStop and tBenchLoupe)
 assert(tStorage and tIdle and tTaken and tCut and tReused and tSeparate and tFlag and tToggle and tBenchTools)
 assert(tNames and tHide and tBusy and tHiddenBuy)
+assert(tHints and tStale and tBlocked and tDiag)

@@ -653,16 +653,34 @@ check('precision is a separate workbench toggle and stays wired after a load',fu
     h.onTogglePrecision=function(on) calls=calls+1;enabled=on end
     local vm=workbenchVM({precisionEnabled=true,polishEnabled=false})
     panel.updateCounter(ctx,player,counterVM(),h)
-    assert(not findToggle('精密小凿单区',viewportWidgets[1]))
+    assert(not findToggle('精密小凿自动停止',viewportWidgets[1]))
     panel.updateWorkbench(ctx,player,vm,h)
     local old=viewportWidgets[2]
-    local sw=findToggle('精密小凿单区',old)
+    local sw=findToggle('精密小凿自动停止',old)
     assert(sw and sw.IsOn and not findToggle('抛光石全抛',old).IsOn,'missing precision toggle')
     sw.IsOn=false;panel.pollInputs();vm.precisionEnabled=false
     assert(calls==1 and enabled==false and h.calls.move==0)
     old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
     panel.updateWorkbench(ctx,player,vm,h)
-    local fresh=findToggle('精密小凿单区',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    local fresh=findToggle('精密小凿自动停止',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
+end)
+check('light progress buttons show cancel while sampling on both stations', function()
+    resetAll()
+    local ctx, player = obj(), obj()
+    local h = makeHandlers()
+    panel.updateCounter(ctx, player, counterVM({lit = true, lightBusy = true, lightDone = 1, lightTotal = 2}), h)
+    local win = viewportWidgets[1]
+    local cancelCounter=findButton('取消照色', win)
+    assert(cancelCounter, 'counter busy light label missing')
+    assert(not findButton('表面照色', win), 'counter showed start label while busy')
+    panel.updateWorkbench(ctx, player, workbenchVM({lightBusy = true, lightDone = 0, lightTotal = 2}), h)
+    local benchWin = viewportWidgets[2]
+    assert(findButton('取消照色', benchWin), 'workbench busy light label missing')
+    panel.updateCounter(ctx, player, counterVM({lit = true, lightBusy = false, coatOn = true}), h)
+    panel.updateWorkbench(ctx, player, workbenchVM({lightBusy = false, coatOn = true}), h)
+    assert(findButton('关闭照色', win) and findButton('关闭照色', benchWin), 'idle coat labels did not restore')
+    click(cancelCounter)
+    assert(h.calls.light == 1, 'cancel label did not trigger light action')
 end)
 assert(failures == 0, failures .. ' panel failures')

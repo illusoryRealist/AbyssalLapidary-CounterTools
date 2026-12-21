@@ -546,7 +546,7 @@ function M.updateCounter(ctx, player, vm, handlers)
     syncToolButtons(ui, vm)
 
     local label = vm.lit and '关闭照色' or '表面照色'
-    if vm.lightBusy then label = ('照色 %d/%d'):format(vm.lightDone or 0, vm.lightTotal or 0) end
+    if vm.lightBusy then label = '取消照色' end
     if ui.lightLabel ~= label then
         setButtonLabel(ui.btnLight, label)
         ui.lightLabel = label
@@ -638,6 +638,7 @@ local function buildLines(tag, r)
         end
         lines:AddChildToVerticalBox(row):SetHorizontalAlignment(2)
     end
+    if r.stale then line('切割前读数','','') end
     if r.result then
         if r.relic ~= nil then line('遗','物:',r.relic==true and '【有】' or formatFlag(r.relic),r.relic==true and gold) end
         if r.corruption ~= nil then line('腐','化:',r.corruption==true and '【有】' or formatFlag(r.corruption),r.corruption==true and rust) end
@@ -651,6 +652,7 @@ local function buildLines(tag, r)
     tag.host:SetContent(lines)
     tag.colors,tag.result = r.colors,r.result
     tag.relic,tag.corruption,tag.activation,tag.ratio = r.relic,r.corruption,r.activation,r.activationRatio
+    tag.stale = r.stale and true or false
 end
 
 function M.animateOreTags(now)
@@ -689,7 +691,7 @@ local function ensureOreTag(r, ctx, player, playerId)
         w:SetAlignmentInViewport({X=0.5,Y=1})
         oreTags[r.key] = tag
     elseif tag.colors~=r.colors or tag.result~=r.result or tag.relic~=r.relic or tag.corruption~=r.corruption
-        or tag.activation~=r.activation or tag.ratio~=r.activationRatio then
+        or tag.activation~=r.activation or tag.ratio~=r.activationRatio or tag.stale~=(r.stale and true or false) then
         buildLines(tag,r)
     end
     return tag
@@ -887,7 +889,7 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     local polishBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() polishBar:SetVisibility(VIS_SELF_INVIS) end)
     local tglPolish, tglRec = makeToggle(ctx, player, '抛光石全抛', vm.polishEnabled, handlers.onTogglePolish)
-    local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿单区', vm.precisionEnabled, handlers.onTogglePrecision)
+    local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿自动停止', vm.precisionEnabled, handlers.onTogglePrecision)
     local descText = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
     addHChild(polishBar, tglPrecision, 0, 12, 2)
     addHChild(polishBar, tglPolish, 0, 8, 2)
@@ -961,7 +963,7 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
 
     local hasCoat = vm.coatOn ~= nil
     local lightActive = vm.lightBusy or hasCoat
-    local label = vm.lightBusy and '照色中...' or (hasCoat and '关闭照色' or '表面照色')
+    local label = vm.lightBusy and '取消照色' or (hasCoat and '关闭照色' or '表面照色')
     if ui.lightLabel ~= label then
         setButtonLabel(ui.btnLight, label)
         ui.lightLabel = label
@@ -1052,20 +1054,24 @@ function M.updateCardReadout(ctx, player, box, r, colors)
         local tCor = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
         local tAct = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
         local tColor = makeText(ctx, player, '', PATH_STYLE_SS, COL.parchment)
-        for _, tw in ipairs({tRel, tCor, tAct, tColor}) do
+        local tStale = makeText(ctx, player, '切割前读数，可重新检测', PATH_STYLE_SS, COL.muted)
+        for _, tw in ipairs({tRel, tCor, tAct, tColor, tStale}) do
             pcall(function() if valid(tw.TextBlock) then tw.TextBlock:SetAutoWrapText(true) end end)
         end
         addVChild(lines, tRel, 4, 2)
         addVChild(lines, tCor, 0, 2)
         addVChild(lines, tAct, 0, 2)
         addVChild(lines, tColor, 0, 2)
+        addVChild(lines, tStale, 0, 2)
 
         assert(valid(box:AddChildToVerticalBox(root)), '无法添加矿石读数行')
-        cardUI = {boxAddr = boxAddr, root = root, relic = tRel, corrupt = tCor, active = tAct, color = tColor}
+        cardUI = {boxAddr = boxAddr, root = root, relic = tRel, corrupt = tCor, active = tAct, color = tColor, stale = tStale}
     end
 
-    if cardUI.key == r.key and cardUI.result == r.result and cardUI.colors == colors then return true end
-    cardUI.key, cardUI.result, cardUI.colors = r.key, r.result, colors
+    local stale = r.stale and true or false
+    if cardUI.key == r.key and cardUI.result == r.result and cardUI.colors == colors and cardUI.staleFlag == stale then return true end
+    cardUI.key, cardUI.result, cardUI.colors, cardUI.staleFlag = r.key, r.result, colors, stale
+    cardUI.stale:SetVisibility(stale and VIS_HIT_INVIS or VIS_COLLAPSED)
     cardUI.color:SetVisibility(colors and VIS_HIT_INVIS or VIS_COLLAPSED)
     if colors then setText(cardUI.color, '照色：' .. table.concat(colors,'、'), COL.parchment) end
     cardUI.relic:SetVisibility(r.result and r.relic ~= nil and VIS_HIT_INVIS or VIS_COLLAPSED)

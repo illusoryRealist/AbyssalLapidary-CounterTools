@@ -589,7 +589,6 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
             patch.move = strokeMove
         end
         plan.doneCount = 0
-        plan.allDoneLogged = false
         plan.hadRepair = true
         activeTotal = #plan.patches
     end
@@ -725,6 +724,7 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
 
     local now = os.clock()
     if extraRepaired > 0 then
+        plan.allDoneLogged = false
         if not loggedFirstWork then
             loggedFirstWork = true
             plan.nextLogTime = now + 2.0

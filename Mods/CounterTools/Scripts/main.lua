@@ -240,6 +240,16 @@ local function voxelCount(ore)
     end
 end
 
+local function refreshStale(r)
+    if not r or not r.detectCount then return false end
+    local ore = r.ore
+    if valid(ore) and not ore.Calculating then
+        local count = voxelCount(ore)
+        if count and count ~= r.detectCount then r.stale = true end
+    end
+    return r.stale == true
+end
+
 local benchRow, displayApi, benchJob, benchLightApi, lastBenchOre
 local function cancelBenchJob()
     if not benchJob then return end
@@ -338,7 +348,8 @@ local function retire(r)
     local o = r.ore
     if valid(o) and (o.InStorage or not o.AsGood) and (r.result or r.coat) then
         local record = {key=r.key, ore=o, name=o:GetFullName(), result=r.result, relic=r.relic, corruption=r.corruption,
-            activation=r.activation, activationRatio=r.activationRatio, count=r.count, colors=r.colors}
+            activation=r.activation, activationRatio=r.activationRatio, count=r.count, colors=r.colors,
+            detectCount=r.detectCount, stale=r.stale}
         purchases[r.key] = record
         if r.coat then guarded(function() record.surface = Surface.packCoat(r) end) end
         nextSearch = 0
@@ -392,6 +403,7 @@ local function updateCard()
     local card = currentCard()
     cachedCard = card
     local r = cardRow(card)
+    if r then refreshStale(r) end
     local colors = r and valid(r.ore) and not r.ore.InStorage and r.colors or nil
     local box = r and (r.result or colors) and card.VerticalBox_Details
     if not valid(box) then
@@ -514,6 +526,14 @@ local function canInspect()
     return (tools.relic or tools.corruption or tools.activation) and true or false
 end
 
+local function toolHint(canLight)
+    if lastToolError then return '检测工具读取失败，详见日志' end
+    local missing = {}
+    if not canInspect() then missing[#missing+1] = '未拥有检测工具' end
+    if not canLight then missing[#missing+1] = '未拥有手电' end
+    if #missing > 0 then return table.concat(missing, ' · ') end
+end
+
 local function scanOre(o, r, minerals, detector)
     -- nil 表示没有该工具；已购买却没读到结果时才显示问号。
     local parts = {}
@@ -556,6 +576,8 @@ local function scanOre(o, r, minerals, detector)
         end)
     end
     r.result = table.concat(parts,'  ')
+    r.detectCount = voxelCount(o)
+    r.stale = false
     return r.result
 end
 
@@ -563,7 +585,10 @@ local function inspect()
     local s = counter()
     if not s then return end
     refreshTools()
-    if not canInspect() then return end
+    if not canInspect() then
+        setBanner(s, '未拥有检测工具', 3, 'detect')
+        return
+    end
     local minerals = tools.activation and asset(TABLE)
     local detector = tools.activation and StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
     local count = 0
@@ -573,7 +598,12 @@ local function inspect()
     end
     s.scanned, s.nextTags = true, nil
     nextSearch = 0
-    setBanner(s, ('已检测 %d 块'):format(count), 3, 'detect')
+    local used = {}
+    if tools.relic then used[#used+1] = '遗物' end
+    if tools.corruption then used[#used+1] = '腐化' end
+    if tools.activation then used[#used+1] = '活化' end
+    local scope = #used > 0 and ('（' .. table.concat(used, '、') .. '）') or ''
+    setBanner(s, ('已检测 %d 块%s'):format(count, scope), 3, 'detect')
     guarded(updateCard)
 end
 
@@ -598,9 +628,10 @@ local function loupeBlocked(lens, player)
     if not valid(lens) then return '放大镜尚未就绪' end
     if lens.ShowingMonocle then return '请先收起手动放大镜' end
     if lens.CurrentModeIndex ~= 0 then return '请将放大镜切回鉴定模式' end
-    if not valid(player) or player.InPauseMenu or player.ViewingCharacterWindow or player:IsViewingCodex() then
-        return '请关闭菜单后再鉴定'
-    end
+    if not valid(player) then return '玩家状态尚未就绪' end
+    if player.InPauseMenu then return '请关闭暂停菜单后再鉴定' end
+    if player.ViewingCharacterWindow then return '请关闭角色窗口后再鉴定' end
+    if player:IsViewingCodex() then return '请关闭图鉴后再鉴定' end
 end
 
 local manualHook
@@ -611,7 +642,7 @@ local function compareManual(selfP)
     local ore = lens.TraceVoxelWorldCtl
     local row = session.rows[id(ore)]
     local last = row and row.lastCheck
-    if not last or ore.InStorage or ore.Calculating then return end
+    if not last or last.identified > 0 or ore.InStorage or ore.Calculating then return end
     local world,data = ore.CurrentVoxelWorld,ore['Output Data']
     if id(world) ~= last.world or id(data) ~= last.data or data.TotalVoxelNum ~= last.total
         or #data.ContinuousMineralVoxelGroups ~= last.groups then
@@ -733,10 +764,12 @@ local function advanceLoupe()
     local text = ('放大镜：新鉴定 %d 颗'):format(run.identified)
     if mode == 'counter' then
         session.loupeChecks = (session.loupeChecks or 0)+1
-        local parts = {}
-        for stage,count in pairs(run.stages) do parts[#parts+1] = stage..'='..count end
-        table.sort(parts)
-        log(('放大镜阶段（按块）第 %d 次：%s'):format(session.loupeChecks,table.concat(parts,' · ')))
+        if run.identified == 0 or run.skipped > 0 or run.failed > 0 then
+            local parts = {}
+            for stage,count in pairs(run.stages) do parts[#parts+1] = stage..'='..count end
+            table.sort(parts)
+            log(('放大镜阶段（按块）第 %d 次：%s'):format(session.loupeChecks,table.concat(parts,' · ')))
+        end
         local checked = run.total-run.skipped-run.failed
         local result = ('新鉴定 %d 颗'):format(run.identified)
         if run.identified == 0 and checked == run.total and checked > 0 then
@@ -757,7 +790,10 @@ local function inspectWorkbench()
         return
     end
     refreshTools()
-    if not canInspect() then return end
+    if not canInspect() then
+        setBenchBanner('未拥有检测工具', 3, 'detect')
+        return
+    end
     local minerals = tools.activation and asset(TABLE)
     local detector = tools.activation and StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
     local record = ensureOwnedRecord(ore)
@@ -793,7 +829,10 @@ local function toggleBenchLight()
         return
     end
     refreshTools()
-    if not tools.light then return end
+    if not tools.light then
+        setBenchBanner('未拥有手电', 3, 'light')
+        return
+    end
     if not benchLightApi or not valid(benchLightApi.material) then
         local ok, api = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
         if not ok then
@@ -872,7 +911,10 @@ local function toggleLight()
         return
     end
     refreshTools()
-    if not tools.light then return end
+    if not tools.light then
+        if session then setBanner(session, '未拥有手电', 3, 'light') end
+        return
+    end
     local s = counter()
     if not s then return end
     local ok, light = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
@@ -963,6 +1005,7 @@ local function updateFloatingTags()
         benchTagRow.activation = record.activation
         benchTagRow.activationRatio = record.activationRatio
         benchTagRow.colors = record.colors
+        benchTagRow.stale = refreshStale(record)
         benchTagRows[record.key] = benchTagRow
         Panel.updateOreTags(activeStation, activePlayer, benchTagRows)
         return
@@ -980,6 +1023,7 @@ local function updateFloatingTags()
         return
     end
     s.nextTags = now + 0.1
+    for _, row in pairs(s.rows) do refreshStale(row) end
     Panel.updateOreTags(activeStation, activePlayer, s.rows)
 end
 
@@ -1035,6 +1079,7 @@ local function buildCounterViewModel()
     if not statusStr and tempStatus and tempStatusUntil > now then
         statusStr = tempStatus
     end
+    if not statusStr then statusStr = toolHint(tools.light or (session and session.lit) or false) end
     return {
         position = counterPosition,
         canInspect = canInspect(),
@@ -1105,7 +1150,8 @@ local function buildWorkbenchViewModel(ore, coatOn)
         lightBusy = benchJob ~= nil,
         showTags = showBenchTags,
         pinInfo = showBenchTags,
-        statusText = loupe and loupeProgress() or (#parts > 0 and table.concat(parts, '  |  ') or nil),
+        statusText = loupe and loupeProgress() or (#parts > 0 and table.concat(parts, '  |  ')
+            or toolHint(tools.light or benchJob ~= nil or coatOn ~= nil)),
     }
 end
 
@@ -1196,7 +1242,7 @@ local function tick()
         if not ok then
             guarded(Precision.bind, nil,nil,false)
             log(err)
-            setBenchBanner('精密小凿单区已暂停，请重新开关',5,'detect')
+            setBenchBanner('精密小凿自动停止已暂停，请重新开关',5,'detect')
         end
     end
     if not polishDone and now >= nextPolish then
