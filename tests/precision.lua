@@ -146,3 +146,49 @@ check('holding without using, no target and disabled mode leave normal selection
     Precision.bind(bench,p,false);target.selected=true;input(h,true);Precision.step()
     assert(target.ticking and w.reads==0 and h.stops==0)
 end)
+
+local function drillHit(tool)
+    local hook=assert(hooks['/Script/Voxel.VoxelGCMC:ChiselWork'],'missing drill hook')
+    local ref={get=function() return tool end}
+    hook.pre(nil,ref)
+    tool.hits=(tool.hits or 0)+1
+    hook.post(nil,ref)
+end
+check('single drill stops after one native hit even when held and rearms on release',function()
+    local h,p,target,w,bench=fixture('BP_Tool_Chisel_HandDrill_C')
+    Precision.bind(bench,p,false,true)
+    h.blocked.Menu=true
+    for i=1,2 do
+        p.down=true;h.state=4;input(h,true)
+        assert(h.stops==i-1,'stopped before the actual hit')
+        for j=1,40 do
+            if h.state==4 then drillHit(h.tool) end
+            Precision.step()
+        end
+        assert(h.tool.hits==i and h.stops==i and h.blocked.CounterToolsPrecision,'held drill repeated')
+        p.down=false;input(h,false)
+        assert(not h.blocked.CounterToolsPrecision and h.blocked.Menu)
+    end
+    assert(target.ticking and w.reads==0)
+end)
+check('single drill releases on lost mouse event, disable, tool change or leaving',function()
+    for _,action in ipairs({'up','disable','switch','leave'}) do
+        local h,p,target,w,bench=fixture('BP_Tool_Chisel_HandDrill_C')
+        Precision.bind(bench,p,true,true);input(h,true);drillHit(h.tool)
+        assert(h.blocked.CounterToolsPrecision)
+        if action=='up' then p.down=false;Precision.step()
+        elseif action=='switch' then h.tool=obj();Precision.step()
+        elseif action=='disable' then Precision.bind(bench,p,true,false)
+        else Precision.bind(nil,nil,false,false) end
+        assert(not h.blocked.CounterToolsPrecision,action)
+    end
+end)
+check('drill toggle ignores other tools, another actor, idle work and disabled drilling',function()
+    local h,p,target,w,bench=fixture('BP_Tool_Chisel_HandDrill_C')
+    Precision.bind(bench,p,true,true)
+    drillHit(obj());h.state=3;drillHit(h.tool);h.state=4
+    h.tool.class='BP_Tool_Chisel_C';drillHit(h.tool)
+    h.tool.class='BP_Tool_Chisel_HandDrill_C';Precision.bind(bench,p,true,false)
+    input(h,true);drillHit(h.tool);drillHit(h.tool)
+    assert(h.stops==0 and w.reads==0)
+end)

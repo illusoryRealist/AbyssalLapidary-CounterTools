@@ -14,7 +14,7 @@ local session = nil
 local showCounterTags = true
 local showBenchTags = true
 local counterCoatVisible, benchCoatVisible = true, true
-local precisionEnabled = true
+local precisionEnabled, drillEnabled = true, false
 local counterPosition, benchPosition
 local lastBenchCount, benchBusyUntil = nil, 0
 local refreshUI
@@ -95,6 +95,7 @@ local function loadSettings()
             if cfg.counterCoatVisible ~= nil then counterCoatVisible = cfg.counterCoatVisible end
             if cfg.benchCoatVisible ~= nil then benchCoatVisible = cfg.benchCoatVisible end
             Polish.setEnabled(cfg.polishEnabled == true)
+            drillEnabled = cfg.drillEnabled == true
             if cfg.precisionEnabled ~= nil then precisionEnabled = cfg.precisionEnabled end
             counterPosition, benchPosition = cfg.counterPosition, cfg.benchPosition
         end
@@ -110,9 +111,9 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, counterPosition = %s, benchPosition = %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), positionText(counterPosition), positionText(benchPosition))
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition))
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -1076,10 +1077,14 @@ local function buildCounterViewModel()
         parts[#parts + 1] = session.lightStatus
     end
     local statusStr = #parts > 0 and table.concat(parts, '  |  ') or nil
+    local statusTone = statusStr and 'status' or nil
     if not statusStr and tempStatus and tempStatusUntil > now then
-        statusStr = tempStatus
+        statusStr, statusTone = tempStatus, 'status'
     end
-    if not statusStr then statusStr = toolHint(tools.light or (session and session.lit) or false) end
+    if not statusStr then
+        statusStr = toolHint(tools.light or (session and session.lit) or false)
+        statusTone = 'muted'
+    end
     return {
         position = counterPosition,
         canInspect = canInspect(),
@@ -1093,6 +1098,7 @@ local function buildCounterViewModel()
         showTags = showCounterTags,
         pinInfo = showCounterTags,
         statusText = loupe and loupeProgress() or statusStr,
+        statusTone = loupe and 'status' or statusTone,
     }
 end
 
@@ -1137,22 +1143,45 @@ local function buildWorkbenchViewModel(ore, coatOn)
             polishDesc = '全抛已开（8%下限 · 按面扣耐久）'
         end
     end
+    local canLight = tools.light or benchJob ~= nil or coatOn ~= nil
+    local statusText, statusTone
+    if loupe then
+        statusText, statusTone = loupeProgress(), 'status'
+    elseif #parts > 0 then
+        statusText, statusTone = table.concat(parts, '  |  '), 'status'
+    else
+        local hint = toolHint(canLight)
+        if hint then
+            statusText, statusTone = hint, 'muted'
+        elseif polishEnabled then
+            statusText = polishDesc or '全抛已开（8%下限 · 按面扣耐久）'
+            statusTone = polishWarn and 'warn' or 'ok'
+        else
+            statusText, statusTone = '原版单面', 'muted'
+        end
+    end
     return {
         position = benchPosition,
         canInspect = canInspect(),
-        canLight = tools.light or benchJob ~= nil or coatOn ~= nil,
+        canLight = canLight,
         loupeBusy = loupe ~= nil,
         polishEnabled = polishEnabled,
         precisionEnabled = precisionEnabled,
+        drillEnabled = drillEnabled,
         polishDesc = polishDesc,
         polishWarn = polishWarn,
         coatOn = coatOn,
         lightBusy = benchJob ~= nil,
         showTags = showBenchTags,
         pinInfo = showBenchTags,
-        statusText = loupe and loupeProgress() or (#parts > 0 and table.concat(parts, '  |  ')
-            or toolHint(tools.light or benchJob ~= nil or coatOn ~= nil)),
+        statusText = statusText,
+        statusTone = statusTone,
     }
+end
+
+local function bindTools()
+    local bench = activeMode == 'workbench'
+    guarded(Precision.bind, activeStation, activePlayer, bench and precisionEnabled, bench and drillEnabled)
 end
 
 local workbenchHandlers = {
@@ -1165,7 +1194,12 @@ local workbenchHandlers = {
     onTogglePrecision = function(isOn)
         precisionEnabled = isOn
         saveSettings()
-        guarded(Precision.bind, activeStation, activePlayer, activeMode=='workbench' and isOn)
+        bindTools()
+    end,
+    onToggleDrill = function(isOn)
+        drillEnabled = isOn
+        saveSettings()
+        bindTools()
     end,
     onToggleCoat = onToggleCoat,
 }
@@ -1174,7 +1208,7 @@ refreshUI = function()
     local mode, station, player = detectStation()
     local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
     activeStation, activePlayer = station, player
-    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled) end
+    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled) end
     if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
         refreshTools()
     end
@@ -1237,12 +1271,12 @@ local nextSync, nextPolish, polishDone = 0, 0, false
 local function tick()
     local now = os.clock()
     if activeMode then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
-    if activeMode == 'workbench' and precisionEnabled then
+    if activeMode == 'workbench' and (precisionEnabled or drillEnabled) then
         local ok, err = pcall(Precision.step)
         if not ok then
             guarded(Precision.bind, nil,nil,false)
             log(err)
-            setBenchBanner('精密小凿自动停止已暂停，请重新开关',5,'detect')
+            setBenchBanner('工具自动停止已暂停，请重新开关',5,'detect')
         end
     end
     if not polishDone and now >= nextPolish then

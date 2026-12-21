@@ -4,13 +4,20 @@ local TARGET = '/Script/GCMC.PrecisionChiselComponent'
 local USING = 4 -- EGCMCToolHandlingState::Using
 local station, player, handler, stroke
 local attached, dataTools, reason, left
-local loggedLock, loggedBreak
+local loggedLock, loggedBreak, loggedDrill
+local chiselOn, drillOn, drillAttached
 
 local function valid(o) return o and o:IsValid() end
 local function id(o) return valid(o) and o:GetAddress() or nil end
 
-local function prepare()
+local function prepareInput()
     if reason then return end
+    left = {KeyName=FName('LeftMouseButton')}
+    reason = FName('CounterToolsPrecision')
+end
+
+local function prepare()
+    if dataTools then return end
     -- Build 27375866：精密小凿预览和原生凿击共用的 FIntVector 与异步占用标记，只读。
     local fields = {CT_TargetX=0xd0, CT_TargetY=0xd4, CT_TargetZ=0xd8, CT_TargetBusy=0xdd}
     for name,offset in pairs(fields) do
@@ -18,8 +25,6 @@ local function prepare()
             Type=name=='CT_TargetBusy' and PropertyTypes.ByteProperty or PropertyTypes.IntProperty})
     end
     dataTools = StaticFindObject('/Script/Voxel.Default__VoxelDataTools')
-    left = {KeyName=FName('LeftMouseButton')}
-    reason = FName('CounterToolsPrecision')
 end
 
 -- 已排队的挥凿完成后会直接调用 ActualWork，不再检查 Pressing。
@@ -36,6 +41,7 @@ local function release()
     if not s then return end
     stroke = nil
     if s.blocked and valid(handler) then handler:SetUseBlocked(reason,false) end
+    if s.drill then return end
     local tool = valid(handler) and handler:GetHeldTool()
     if id(tool) == s.toolId then
         if valid(s.target) then s.target:SetComponentTickEnabled(true) end
@@ -44,7 +50,7 @@ local function release()
 end
 
 local function begin(selfP)
-    if stroke or not valid(handler) or not valid(station) or id(selfP:get())~=id(handler) then return end
+    if not chiselOn or stroke or not valid(handler) or not valid(station) or id(selfP:get())~=id(handler) then return end
     if handler:GetState()~=USING then return end
     local tool = handler:GetHeldTool()
     if not valid(tool) or not tool:GetFullName():match('^BP_Tool_Chisel_Precision_C ') then return end
@@ -80,12 +86,33 @@ local function shouldStop(s)
     if v.Value > 0 then return true, true end
 end
 
-function M.bind(bench, controller, enabled)
-    if not enabled then bench,controller = nil,nil end
-    if id(bench)==id(station) and id(controller)==id(player) and valid(handler) then return end
-    release()
-    station, player, handler = bench, controller, nil
-    if not valid(bench) then return end
+-- 手钻继承凿子的 ChiselWork。第一击已交给原版异步处理后才松手，不取消该击或修改伤害。
+local function afterDrillHit(_,context)
+    if not drillOn or stroke or not valid(handler) or not valid(station) then return end
+    local tool = context:get()
+    if not valid(tool) or id(tool) ~= id(handler:GetHeldTool()) then return end
+    if not tool:GetFullName():match('^BP_Tool_Chisel_HandDrill_C ') or handler:GetState() ~= USING then return end
+    stroke = {toolId=id(tool),drill=true,blocked=true}
+    handler:SetUseBlocked(reason,true)
+    if not loggedDrill then
+        loggedDrill = true
+        print('[CounterTools] 手钻精密操作：已提交第一击，等待松开左键\n')
+    end
+end
+
+function M.bind(bench, controller, enabled, drill)
+    if not enabled and not drill then bench,controller = nil,nil end
+    local same = id(bench)==id(station) and id(controller)==id(player) and valid(handler)
+    if not same or (stroke and ((stroke.drill and not drill) or (not stroke.drill and not enabled))) then release() end
+    chiselOn, drillOn = enabled, drill
+    if not valid(bench) then station,player,handler = nil,nil,nil; return end
+    prepareInput()
+    if drill and not drillAttached then
+        RegisterHook('/Script/Voxel.VoxelGCMC:ChiselWork', function() end, afterDrillHit)
+        drillAttached = true
+    end
+    if same then return end
+    station, player = bench, controller
     handler = bench:GetComponentByClass(StaticFindObject(HANDLING))
     if not attached then
         -- 工作台完成命中判断后才会进入 Using；只接收原版已接受的按压。

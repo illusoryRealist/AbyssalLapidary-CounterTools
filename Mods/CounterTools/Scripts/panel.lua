@@ -23,6 +23,13 @@ local COL = {
     ok        = {R=0.40, G=0.92, B=0.74, A=1.0},
 }
 
+local function toneColor(tone)
+    if tone == 'warn' then return COL.corrupt end
+    if tone == 'ok' then return COL.ok end
+    if tone == 'muted' then return COL.muted end
+    return COL.status
+end
+
 local VIS_VISIBLE    = 0
 local VIS_COLLAPSED  = 1
 local VIS_HIT_INVIS  = 3
@@ -461,7 +468,7 @@ local function destroyToolbar(ui)
         end
     end
     for key, rec in pairs(tglCallbacks) do
-        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.tglRec or rec == ui.precisionRec then
+        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.tglRec or rec == ui.precisionRec or rec == ui.drillRec then
             tglCallbacks[key] = nil
         end
     end
@@ -566,10 +573,11 @@ function M.updateCounter(ctx, player, vm, handlers)
         pcall(function() ui.tglPin:SetIsOn(showTags, false, false) end)
     end
 
-    if ui.status ~= vm.statusText then
-        ui.status = vm.statusText
+    local tone = vm.statusTone or 'status'
+    if ui.status ~= vm.statusText or ui.statusTone ~= tone then
+        ui.status, ui.statusTone = vm.statusText, tone
         if ui.status and ui.status ~= '' then
-            setText(ui.statusText, ui.status, COL.status)
+            setText(ui.statusText, ui.status, toneColor(tone))
             ui.statusText:SetVisibility(VIS_HIT_INVIS)
         else
             ui.statusText:SetVisibility(VIS_COLLAPSED)
@@ -866,39 +874,40 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     destroyToolbar(workbenchUI)
     workbenchUI = nil
 
-    local win, root = createToolbarShell(ctx, player, 8, 5, 10, 5, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
+    -- 两行紧凑布局：操作按钮与显示悬浮在首行；工具开关与显示照色在次行；说明共用状态行。
+    local win, root = createToolbarShell(ctx, player, 8, 4, 8, 4, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
 
     local showTags = (vm.showTags ~= nil) and (vm.showTags and true or false) or (vm.pinInfo and true or false)
     local actionBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() actionBar:SetVisibility(VIS_SELF_INVIS) end)
     local handleBox, handleBtn   = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
-    local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 84, 30, handlers.onInspect)
-    local lightBox, btnLight     = makeButton(ctx, player, win, '表面照色', 88, 30, handlers.onToggleLight)
+    local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 80, 30, handlers.onInspect)
+    local lightBox, btnLight     = makeButton(ctx, player, win, '表面照色', 84, 30, handlers.onToggleLight)
     local loupeBox, btnLoupe     = makeButton(ctx, player, win, LOUPE_LABEL, LOUPE_BUTTON_WIDTH, 30, handlers.onLoupe)
     local tglPin, tglPinRec      = makeToggle(ctx, player, '显示悬浮', showTags, handlers.onTogglePin)
-    local tglCoat, coatRec       = makeToggle(ctx, player, '显示照色', true, handlers.onToggleCoat)
-    pcall(function() tglCoat:SetVisibility(VIS_COLLAPSED) end)
-    addHChild(actionBar, handleBox, 0, 6, 2)
-    addHChild(actionBar, inspectBox, 0, 6, 2)
-    addHChild(actionBar, lightBox, 0, 8, 2)
-    addHChild(actionBar, loupeBox, 0, 8, 2)
-    addHChild(actionBar, tglPin, 0, 8, 2)
-    addHChild(actionBar, tglCoat, 0, 0, 2)
-    addVChild(root, actionBar, 0, 4)
+    addHChild(actionBar, handleBox, 0, 4, 2)
+    addHChild(actionBar, inspectBox, 0, 4, 2)
+    addHChild(actionBar, lightBox, 0, 6, 2)
+    addHChild(actionBar, loupeBox, 0, 6, 2)
+    addHChild(actionBar, tglPin, 0, 0, 2)
+    addVChild(root, actionBar, 0, 2)
 
     local polishBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() polishBar:SetVisibility(VIS_SELF_INVIS) end)
     local tglPolish, tglRec = makeToggle(ctx, player, '抛光石全抛', vm.polishEnabled, handlers.onTogglePolish)
+    local tglDrill, drillRec = makeToggle(ctx, player, '手钻精密操作', vm.drillEnabled, handlers.onToggleDrill)
     local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿自动停止', vm.precisionEnabled, handlers.onTogglePrecision)
-    local descText = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
-    addHChild(polishBar, tglPrecision, 0, 12, 2)
-    addHChild(polishBar, tglPolish, 0, 8, 2)
-    addHChild(polishBar, descText, 0, 0, 2)
+    local tglCoat, coatRec = makeToggle(ctx, player, '显示照色', true, handlers.onToggleCoat)
+    pcall(function() tglCoat:SetVisibility(VIS_COLLAPSED) end)
+    addHChild(polishBar, tglPrecision, 0, 6, 2)
+    addHChild(polishBar, tglDrill, 0, 6, 2)
+    addHChild(polishBar, tglPolish, 0, 6, 2)
+    addHChild(polishBar, tglCoat, 0, 0, 2)
     addVChild(root, polishBar, 0, 0)
 
     local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
     pcall(function() statusText:SetVisibility(VIS_COLLAPSED) end)
-    addVChild(root, statusText, 4, 0)
+    addVChild(root, statusText, 2, 0)
 
     workbenchUI = {
         win = win,
@@ -919,7 +928,8 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         tglRec = tglRec,
         tglPrecision = tglPrecision,
         precisionRec = precisionRec,
-        descText = descText,
+        tglDrill = tglDrill,
+        drillRec = drillRec,
         statusText = statusText,
         posNorm = nil,
         lastX = DEFAULT_PANEL_X,
@@ -988,6 +998,10 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         ui.tglCoat:SetIsOn(vm.coatOn, false, false)
     end
 
+    if vm.drillEnabled ~= nil and ui.drillRec.lastOn ~= vm.drillEnabled then
+        ui.drillRec.lastOn = vm.drillEnabled
+        ui.tglDrill:SetIsOn(vm.drillEnabled, false, false)
+    end
     if vm.precisionEnabled ~= nil and ui.precisionRec.lastOn ~= vm.precisionEnabled then
         ui.precisionRec.lastOn = vm.precisionEnabled
         ui.tglPrecision:SetIsOn(vm.precisionEnabled, false, false)
@@ -997,18 +1011,17 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         ui.tglRec.lastOn = on
         pcall(function() ui.tglPolish:SetIsOn(on, false, false) end)
     end
-    local descStr = on and (vm.polishDesc or '全抛已开（8%下限 · 按面扣耐久）') or '原版单面'
-    local descCol = on and (vm.polishWarn and COL.corrupt or COL.ok) or COL.muted
-    if ui.descStr ~= descStr or ui.described ~= on then
-        ui.descStr = descStr
-        ui.described = on
-        setText(ui.descText, descStr, descCol)
+    -- 说明与临时消息共用一行，避免额外长文字把工作台面板撑宽。
+    local displayText, tone = vm.statusText, vm.statusTone
+    if displayText == nil and vm.polishEnabled ~= nil then
+        displayText = on and (vm.polishDesc or '全抛已开（8%下限 · 按面扣耐久）') or '原版单面'
+        tone = on and (vm.polishWarn and 'warn' or 'ok') or 'muted'
     end
-
-    if ui.status ~= vm.statusText then
-        ui.status = vm.statusText
+    tone = tone or 'status'
+    if ui.status ~= displayText or ui.statusTone ~= tone then
+        ui.status, ui.statusTone = displayText, tone
         if ui.status and ui.status ~= '' then
-            setText(ui.statusText, ui.status, COL.status)
+            setText(ui.statusText, ui.status, toneColor(tone))
             ui.statusText:SetVisibility(VIS_HIT_INVIS)
         else
             ui.statusText:SetVisibility(VIS_COLLAPSED)

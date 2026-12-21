@@ -665,6 +665,23 @@ check('precision is a separate workbench toggle and stays wired after a load',fu
     local fresh=findToggle('精密小凿自动停止',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
 end)
+check('single drill stays independent on the workbench after reload',function()
+    resetAll()
+    local h,player,ctx=makeHandlers(),obj(),obj()
+    local calls=0
+    h.onToggleDrill=function(on) calls=calls+1 end
+    local vm=workbenchVM({precisionEnabled=false,drillEnabled=true})
+    panel.updateCounter(ctx,player,counterVM(),h)
+    assert(not findToggle('手钻精密操作',viewportWidgets[1]))
+    panel.updateWorkbench(ctx,player,vm,h)
+    local old=viewportWidgets[2]
+    local sw=findToggle('手钻精密操作',old);assert(sw and sw.IsOn,'missing drill toggle')
+    sw.IsOn=false;panel.pollInputs();vm.drillEnabled=false
+    old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
+    panel.updateWorkbench(ctx,player,vm,h)
+    local fresh=findToggle('手钻精密操作',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    fresh.IsOn=true;panel.pollInputs();assert(calls==2)
+end)
 check('light progress buttons show cancel while sampling on both stations', function()
     resetAll()
     local ctx, player = obj(), obj()
@@ -682,5 +699,37 @@ check('light progress buttons show cancel while sampling on both stations', func
     assert(findButton('关闭照色', win) and findButton('关闭照色', benchWin), 'idle coat labels did not restore')
     click(cancelCounter)
     assert(h.calls.light == 1, 'cancel label did not trigger light action')
+end)
+check('workbench uses two compact rows and shares one status line', function()
+    resetAll()
+    local ctx, player = obj(), obj()
+    local h = makeHandlers()
+    panel.updateCounter(ctx, player, counterVM(), h)
+    local vm = workbenchVM({polishEnabled = true, polishDesc = '全抛完成（6 个区域）', polishWarn = false,
+        precisionEnabled = true, drillEnabled = false})
+    vm.coatOn = nil
+    panel.updateWorkbench(ctx, player, vm, h)
+    local win = viewportWidgets[2]
+    local root = win.NamedSlot._content
+    local actionRow, toolsRow = root._children[1], root._children[2]
+    assert(#actionRow._children == 5, 'first workbench row should have handle, three actions and tag toggle')
+    assert(#toolsRow._children == 4, 'second workbench row should have three tool toggles and coat toggle')
+    assert(findToggle('显示悬浮', win):GetParent() == actionRow, 'tag toggle moved to wrong row')
+    for _, label in ipairs({'精密小凿自动停止', '手钻精密操作', '抛光石全抛', '显示照色'}) do
+        assert(findToggle(label, win):GetParent() == toolsRow, label .. ' moved to wrong row')
+    end
+    for _, label in ipairs({'≡', '一键检测', '表面照色', '放大镜'}) do
+        local b = findButton(label, win)
+        assert(b and b:GetParent():GetParent() == actionRow, label .. ' moved to wrong row')
+    end
+    assert(findText('全抛完成（6 个区域）', win), 'fallback polish description missing')
+    panel.updateWorkbench(ctx, player, workbenchVM({polishEnabled = true, polishWarn = true,
+        polishDesc = '偏移校验失败（已退回原版）'}), h)
+    assert(findText('偏移校验失败（已退回原版）', win), 'warning description missing')
+    panel.updateWorkbench(ctx, player, workbenchVM({polishEnabled = true, polishDesc = '全抛完成（6 个区域）',
+        statusText = '检测：遗物:有', statusTone = 'status'}), h)
+    assert(findText('检测：遗物:有', win) and not findText('全抛完成（6 个区域）', win), 'transient message did not override description')
+    panel.updateWorkbench(ctx, player, vm, h)
+    assert(findText('全抛完成（6 个区域）', win), 'description did not return after transient message')
 end)
 assert(failures == 0, failures .. ' panel failures')

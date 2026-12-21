@@ -1418,6 +1418,29 @@ local tDiag=check('successful scans and manual checks after them do not spam dia
     print=old;desk.GuestOnTable=false;refresh()
     assert(o.discovered and #output==0,'unexpected diagnostic output after successful scan')
 end)
+assert(check('workbench shares one status line between hints, messages and polish description',function()
+    newPanels();own({})
+    local o=gemstone();o.AsGood=false
+    workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
+    currentPawn=workbench;refresh()
+    local win=viewportWidgets[1]
+    local polish=findToggle('抛光石全抛',win)
+    local was=polish and polish.IsOn
+    if polish and not polish.IsOn then polish:click();refresh() end
+    assert(hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint was obscured by polish line')
+    own({relic=true,corruption=true,activation=true,light=true});t=t+2;refresh()
+    assert(not hasText(win,'未拥有检测工具') and hasText(win,'全抛'),'polish description missing after hint cleared')
+    findButton('一键检测',win):click();pause()
+    assert(hasText(win,'检测：'),'detect message missing')
+    t=t+9;refresh()
+    assert(hasText(win,'全抛'),'polish description did not return after message expired')
+    if was then
+        findToggle('抛光石全抛',win):click();refresh()
+        assert(hasText(win,'原版单面'),'disabled polish description missing')
+        findToggle('抛光石全抛',win):click();refresh()
+    end
+    currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;desk.GuestOnTable=false;refresh()
+end))
 local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
     for _,action in ipairs({'buy','cancel'}) do
         newPanels()
@@ -1511,6 +1534,8 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     local polish=findToggle('抛光石全抛')
     if not polish.IsOn then polish:click();refresh() end
     local precision=findToggle('精密小凿自动停止')
+    local drill=findToggle('手钻精密操作');assert(drill and not drill.IsOn,'single drill should default off')
+    drill:click();refresh()
     assert(precision and precision.IsOn,'precision should initially be on')
     precision:click();refresh()
     local saved=loadfile('memory/settings.lua')()
@@ -1526,9 +1551,12 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     currentPawn=workbench;refresh()
     polish=findToggle('抛光石全抛')
     assert(Polish.isEnabled() and polish.IsOn,'polish did not restore')
+    drill=findToggle('手钻精密操作');assert(drill.IsOn,'single drill did not restore')
+    drill:click();refresh()
     precision=findToggle('精密小凿自动停止');assert(not precision.IsOn,'disabled precision was lost')
     precision:click();refresh()
     polish:click();refresh();restart();refresh()
+    assert(not findToggle('手钻精密操作').IsOn,'single drill did not stay off')
     assert(findToggle('精密小凿自动停止').IsOn,'enabled precision was lost')
     assert(not Polish.isEnabled() and not findToggle('抛光石全抛').IsOn,'disabled polish was lost')
     assert(loadfile('memory/settings.lua')().counterCoatVisible==true)
@@ -1621,6 +1649,26 @@ local tPrecision=check('workbench tick releases a precision stop on toggle off, 
     end
     api.GetVoxelsValueAndMaterial=get
 end)
+assert(check('workbench drill alone rearms on quick release and permits continuous use after toggle off',function()
+    newPanels();currentPawn=workbench;refresh()
+    local h=mockHandling
+    local drill=findToggle('手钻精密操作')
+    local chisel=findToggle('精密小凿自动停止')
+    assert(chisel.IsOn and not drill.IsOn)
+    chisel:click();refresh();drill:click();refresh()
+    h.tool=obj({GetFullName=function() return 'BP_Tool_Chisel_HandDrill_C /Game/Test' end})
+    local hit=assert(hooks['/Script/Voxel.VoxelGCMC:ChiselWork'])
+    local press=hooks['/Script/GCMC.ToolHandlingComponent:HandleUsePressed']
+    local release=hooks['/Script/GCMC.ToolHandlingComponent:HandleUseReleased']
+    for i=1,2 do
+        player.down=true;h.state=4;press.post(param(h))
+        assert(not h.stop);hit.post(param(api),param(h.tool));assert(h.stop and h.state==3)
+        player.down=false;release.pre(param(h));assert(not h.stop)
+    end
+    drill:click();refresh();h.state=4;player.down=true
+    hit.post(param(api),param(h.tool));assert(not h.stop and h.state==4)
+    player.down=false;h.state=3;currentPawn=walking;refresh()
+end))
 assert(tAccess and tNoTools and tPrecision)
 assert(tDrill and tPersistent)
 assert(tReload and tFast and tKnown and tPreview and tNear)
