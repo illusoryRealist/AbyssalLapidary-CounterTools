@@ -1,4 +1,4 @@
--- 从 CounterTools-fix 目录运行：验证抛光石全抛逻辑与 8% 破损下限红线
+-- 验证抛光石全抛逻辑与 8% 破损下限红线
 package.path = './Mods/CounterTools/Scripts/?.lua;' .. package.path
 
 local function obj(fields)

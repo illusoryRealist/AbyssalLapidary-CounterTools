@@ -1,7 +1,9 @@
 local Surface = require('surface')
 local Loupe = require('loupe')
 local Polish = require('polish')
+local Precision = require('precision')
 local Panel = require('panel')
+local Tools = require('tools')
 
 local GROUPS = 'VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA'
 local ORES = 'VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA'
@@ -11,8 +13,10 @@ local TABLE = '/Game/AGCMC/OreAndGem/DT_MineralMaterial.DT_MineralMaterial'
 local session = nil
 local showCounterTags = true
 local showBenchTags = true
-local benchCoatVisible = true
+local counterCoatVisible, benchCoatVisible = true, true
+local precisionEnabled = true
 local counterPosition, benchPosition
+local lastBenchCount, benchBusyUntil = nil, 0
 local refreshUI
 local tempStatus, tempStatusUntil = nil, 0
 local activeMode = nil
@@ -88,7 +92,10 @@ local function loadSettings()
             elseif legacy ~= nil then
                 showBenchTags = legacy and true or false
             end
+            if cfg.counterCoatVisible ~= nil then counterCoatVisible = cfg.counterCoatVisible end
             if cfg.benchCoatVisible ~= nil then benchCoatVisible = cfg.benchCoatVisible end
+            Polish.setEnabled(cfg.polishEnabled == true)
+            if cfg.precisionEnabled ~= nil then precisionEnabled = cfg.precisionEnabled end
             counterPosition, benchPosition = cfg.counterPosition, cfg.benchPosition
         end
     end)
@@ -103,9 +110,9 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, benchCoatVisible = %s, counterPosition = %s, benchPosition = %s }\n'):format(
-            tostring(showCounterTags), tostring(showBenchTags), tostring(benchCoatVisible),
-            positionText(counterPosition), positionText(benchPosition))
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, counterPosition = %s, benchPosition = %s }\n'):format(
+            tostring(showCounterTags), tostring(showBenchTags), tostring(counterCoatVisible), tostring(benchCoatVisible),
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), positionText(counterPosition), positionText(benchPosition))
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -484,49 +491,81 @@ local function counter()
     return session
 end
 
-local function scanOre(o, r, minerals, detector)
-    local relicOut, corrOut = {}, {}
-    local function read(fn)
-        local ok, value, extra = pcall(fn)
-        if ok and value ~= nil then return value, extra end
-        log(ok and '未获得探测读数' or value)
-        return nil, nil
-    end
-    local hasRelic = read(function()
-        o:HaveRelicActorContained(relicOut)
-        if relicOut.Have ~= nil then return relicOut.Have and true or false end
-    end)
-    local hasCorr = read(function()
-        o:IsHavingCorruption(corrOut)
-        if corrOut.HaveCorruption ~= nil then return corrOut.HaveCorruption and true or false end
-    end)
-    local actText, actRatio = read(function()
-        local counts = {}
-        local data = o['Output Data']
-        if not valid(data) or not valid(detector) then return end
-        local ratio = detector:CalculateActivationRatio(data, minerals, counts, counts)
-        if counts.EligibleCount == 0 then return '无', 0 end
-        if counts.EligibleCount and counts.ActivatedCount then
-            ratio = counts.ActivatedCount / counts.EligibleCount
+local tools, nextTools, lastToolError, lastTools = {}, 0, nil, nil
+local function refreshTools()
+    nextTools = os.clock()+1
+    local ok, owned = pcall(Tools.owned, activeStation, activePlayer)
+    if ok then
+        tools, lastToolError = owned or {}, nil
+        local available = (tools.relic and '遗物 ' or '') .. (tools.corruption and '腐化 ' or '')
+            .. (tools.activation and '活化 ' or '') .. (tools.light and '手电' or '')
+        if available ~= lastTools then
+            log('已识别检测工具：' .. (available ~= '' and available or '无'))
+            lastTools = available
         end
-        if ratio then return ('%.1f%%'):format(100 * ratio), ratio end
-    end)
-    r.relic = hasRelic
-    r.corruption = hasCorr
-    r.activation = actText or '?'
-    r.activationRatio = actRatio
-    local a = hasRelic == nil and '?' or (hasRelic and '有' or '无')
-    local b = hasCorr == nil and '?' or (hasCorr and '有' or '无')
-    local c = actText or '?'
-    r.result = ('遗物:%s  腐化:%s  活化:%s'):format(a, b, c)
+    else
+        tools, lastTools = {}, nil
+        if owned ~= lastToolError then log('读取已购工具失败：' .. tostring(owned)) end
+        lastToolError = owned
+    end
+end
+
+local function canInspect()
+    return (tools.relic or tools.corruption or tools.activation) and true or false
+end
+
+local function scanOre(o, r, minerals, detector)
+    -- nil 表示没有该工具；已购买却没读到结果时才显示问号。
+    local parts = {}
+    local function read(label, fn)
+        local ok, value, extra = pcall(fn)
+        if not ok or value == nil then
+            log(ok and '未获得探测读数' or value)
+            value, extra = '?', nil
+        end
+        local text = value == true and '有' or (value == false and '无' or value)
+        parts[#parts+1] = label .. ':' .. text
+        return value, extra
+    end
+    r.relic, r.corruption, r.activation, r.activationRatio = nil, nil, nil, nil
+    if tools.relic then
+        r.relic = read('遗物', function()
+            local out = {}
+            o:HaveRelicActorContained(out)
+            return out.Have
+        end)
+    end
+    if tools.corruption then
+        r.corruption = read('腐化', function()
+            local out = {}
+            o:IsHavingCorruption(out)
+            return out.HaveCorruption
+        end)
+    end
+    if tools.activation then
+        r.activation, r.activationRatio = read('活化', function()
+            local counts = {}
+            local data = o['Output Data']
+            if not valid(data) or not valid(detector) then return end
+            local ratio = detector:CalculateActivationRatio(data, minerals, counts, counts)
+            if counts.EligibleCount == 0 then return '无', 0 end
+            if counts.EligibleCount and counts.ActivatedCount then
+                ratio = counts.ActivatedCount / counts.EligibleCount
+            end
+            if ratio then return ('%.1f%%'):format(100 * ratio), ratio end
+        end)
+    end
+    r.result = table.concat(parts,'  ')
     return r.result
 end
 
 local function inspect()
     local s = counter()
     if not s then return end
-    local minerals = asset(TABLE)
-    local detector = StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
+    refreshTools()
+    if not canInspect() then return end
+    local minerals = tools.activation and asset(TABLE)
+    local detector = tools.activation and StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
     local count = 0
     for _, r in pairs(s.rows) do
         scanOre(r.ore, r, minerals, detector)
@@ -663,8 +702,10 @@ local function inspectWorkbench()
         setBenchBanner('工作台未放置矿石', 3, 'detect')
         return
     end
-    local minerals = asset(TABLE)
-    local detector = StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
+    refreshTools()
+    if not canInspect() then return end
+    local minerals = tools.activation and asset(TABLE)
+    local detector = tools.activation and StaticFindObject('/Script/GCMC.Default__ActivationDetectorComponent')
     local record = ensureOwnedRecord(ore)
     local res = scanOre(ore, record, minerals, detector)
     benchNextTags = nil
@@ -697,6 +738,8 @@ local function toggleBenchLight()
         setBenchBanner('表面照色已关闭', 2, 'light')
         return
     end
+    refreshTools()
+    if not tools.light then return end
     if not benchLightApi or not valid(benchLightApi.material) then
         local ok, api = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
         if not ok then
@@ -774,6 +817,8 @@ local function toggleLight()
         setBanner(session, '表面照色已关闭', 2, 'light')
         return
     end
+    refreshTools()
+    if not tools.light then return end
     local s = counter()
     if not s then return end
     local ok, light = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
@@ -782,7 +827,7 @@ local function toggleLight()
         setBanner(s, '手电初始化失败，详见 UE4SS.log', 5, 'light')
         return
     end
-    s.light, s.lit, s.hidden = light, true, false
+    s.light, s.lit, s.hidden = light, true, not counterCoatVisible
     s.total, s.done, s.colored, s.failed = 0, 0, 0, 0
     for _, r in pairs(s.rows) do r.waiting = true; s.total = s.total + 1 end
     setBanner(s, ('表面照色 %d/%d'):format(0, s.total), nil, 'light')
@@ -910,6 +955,7 @@ end
 
 local function onTogglePolish(isOn)
     Polish.setEnabled(isOn)
+    saveSettings()
     log('抛光石全抛：' .. (Polish.isEnabled() and '已启用（保留 8% 下限）' or '已关闭（原版单面）'))
     if refreshUI then guarded(refreshUI) end
 end
@@ -937,6 +983,8 @@ local function buildCounterViewModel()
     end
     return {
         position = counterPosition,
+        canInspect = canInspect(),
+        canLight = tools.light or (session and session.lit) or false,
         loupeBusy = loupe ~= nil,
         lit = session and session.lit or false,
         coatOn = session and not session.hidden or false,
@@ -958,7 +1006,9 @@ local counterHandlers = {
     onTogglePin = onToggleCounterTags,
     onToggleCoat = function(isOn)
         if activeMode ~= 'counter' or not session or not session.lit then return end
+        counterCoatVisible = isOn
         session.hidden = not isOn
+        saveSettings()
         sync()
     end,
 }
@@ -990,8 +1040,11 @@ local function buildWorkbenchViewModel(ore, coatOn)
     end
     return {
         position = benchPosition,
+        canInspect = canInspect(),
+        canLight = tools.light or benchJob ~= nil or coatOn ~= nil,
         loupeBusy = loupe ~= nil,
         polishEnabled = polishEnabled,
+        precisionEnabled = precisionEnabled,
         polishDesc = polishDesc,
         polishWarn = polishWarn,
         coatOn = coatOn,
@@ -1009,12 +1062,22 @@ local workbenchHandlers = {
     onToggleLight = function() wantBenchLight = true end,
     onTogglePin = onToggleBenchTags,
     onTogglePolish = onTogglePolish,
+    onTogglePrecision = function(isOn)
+        precisionEnabled = isOn
+        saveSettings()
+        guarded(Precision.bind, activeStation, activePlayer, activeMode=='workbench' and isOn)
+    end,
     onToggleCoat = onToggleCoat,
 }
 
 refreshUI = function()
     local mode, station, player = detectStation()
+    local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
     activeStation, activePlayer = station, player
+    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled) end
+    if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
+        refreshTools()
+    end
     if mode ~= activeMode then
         loupe = nil
         activeMode = mode
@@ -1043,9 +1106,16 @@ refreshUI = function()
         local ore = station.CurrentVoxelWorldCtl
         local oreKey = valid(ore) and not ore.InStorage and id(ore) or nil
         if oreKey ~= lastBenchOre then
-            lastBenchOre = oreKey
+            lastBenchOre, lastBenchCount, benchBusyUntil = oreKey, nil, 0
             Polish.resetCache()
             benchDetectStatus, benchLightStatus, benchNextTags = nil, nil, nil
+        end
+        if oreKey then
+            local count = voxelCount(ore)
+            if ore.Calculating or (count and lastBenchCount and count ~= lastBenchCount) then
+                benchBusyUntil = os.clock()+0.32
+            end
+            lastBenchCount = count or lastBenchCount
         end
         local record = oreKey and ownedRecord(ore)
         local coatOn = nil
@@ -1066,7 +1136,15 @@ Panel.setLogger(log)
 local nextSync, nextPolish, polishDone = 0, 0, false
 local function tick()
     local now = os.clock()
-    if activeMode then guarded(Panel.pollInputs) end
+    if activeMode then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
+    if activeMode == 'workbench' and precisionEnabled then
+        local ok, err = pcall(Precision.step)
+        if not ok then
+            guarded(Precision.bind, nil,nil,false)
+            log(err)
+            setBenchBanner('精密小凿单区已暂停，请重新开关',5,'detect')
+        end
+    end
     if not polishDone and now >= nextPolish then
         nextPolish = now + 0.5
         local ok, attached = pcall(Polish.tryAttach)

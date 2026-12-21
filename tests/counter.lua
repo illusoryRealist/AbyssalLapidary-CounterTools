@@ -295,6 +295,13 @@ local workbench = obj({
     IsPlayerControlled=function(self) return currentPawn == self end,
 })
 
+local mockHandling=obj({state=3})
+function mockHandling:GetState() return self.state end
+function mockHandling:GetHeldTool() return self.tool end
+function workbench:GetComponentByClass(cls)
+    assert(cls._path=='/Script/GCMC.ToolHandlingComponent')
+    return mockHandling
+end
 local box = makeBaseWidget('VerticalBox_Details')
 local card = obj({['Voxel World Ctl']=a, VerticalBox_Details=box, IsVisible=function() return true end})
 
@@ -383,6 +390,7 @@ function StaticFindObject(path)
         return nil
     end
     if path == '/Script/Engine.Default__GameplayStatics'
+    or path == '/Script/Engine.Default__SubsystemBlueprintLibrary'
     or path == '/Script/Engine.Default__KismetSystemLibrary'
     or path == '/Script/UMG.Default__WidgetBlueprintLibrary'
     or path == '/Script/Engine.Default__KismetMathLibrary'
@@ -440,6 +448,22 @@ end
 io.open = function(path,mode)
     assert(mode=='w' and path:match('/settings%.lua$'))
     return {write=function(_,text) cfg=text end,close=function() end}
+end
+local owned={relic=true,corruption=true,activation=true,light=true}
+local function own(tools) owned=tools end
+local toolLookups=0
+local toolNames={Tool_Compass='relic',Tool_CorruptionDetector='corruption',Tool_ActivationDetector='activation',Tool_MiniTorch='light'}
+function api:GetGameInstanceSubsystem(ctx,cls)
+    assert(ctx==player and cls._path:find('BP_CharacterSubsystem_C',1,true))
+    toolLookups=toolLookups+1
+    return self
+end
+function api:GetNumOfItem(item,out)
+    local key=assert(toolNames[item._path:match('%.([^%.]+)$')])
+    out.Num=owned[key] and 1 or 0
+end
+function api:GetAllActorsOfClass(ctx,cls,out)
+    assert(ctx==player and cls._path:find('BP_Tool_C',1,true) and #out==0)
 end
 local Polish = require('polish')
 require('main')
@@ -1299,6 +1323,167 @@ local tReload=check('workbench refresh after loading replaces dead controls and 
     findButton('放大镜',win):click();pause()
     assert(marked(after) and after.discovered and not marked(before),'wrong workpiece after load')
 end)
+local tDrill=check('continuous drilling bounds input polling and avoids recreating detail rows',function()
+    newPanels()
+    currentPawn=desk;refresh()
+    local o=ore(true,400,false)
+    o.AsGood=false;o['Output Data'].TotalVoxelNum=3000
+    currentPawn=workbench;workbench.CurrentVoxelWorldCtl=o
+    workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
+    refresh();findButton('一键检测',viewportWidgets[2]):click();pause()
+    assert(hasText(box,'遗物：【有】'))
+    local pressed,created,create=0,0,api.Create
+    function api:Create(...) created=created+1;return create(self,...) end
+    for _,b in ipairs(createdButtons) do
+        local f=b.Button.IsPressed
+        function b.Button:IsPressed() pressed=pressed+1;return f(self) end
+    end
+    local inventoryBefore=toolLookups
+    for i=1,600 do
+        t=t+1/60
+        o.Calculating=i%10~=0
+        if i%4==1 then
+            o['Output Data'].TotalVoxelNum=o['Output Data'].TotalVoxelNum-1
+            for _,v in ipairs(box._children) do v._parent=nil end
+            box._children={}
+        end
+        ticks[1]()
+    end
+    api.Create=create
+    local during=toolLookups-inventoryBefore
+    o.Calculating=false;pause()
+    print('drill',pressed,created,during)
+    assert(during<=1 and toolLookups>inventoryBefore+during,'inventory polling not deferred and resumed')
+    assert(hasText(box,'遗物：【有】'),'detail readout never recovered')
+    assert(pressed<1200 and created<=4,('button checks %d; new widgets %d'):format(pressed,created))
+end)
+local tPersistent=check('all toolbar preferences survive a restart without starting a task',function()
+    local function restart()
+        newPanels();ticks={};Polish.setEnabled(false)
+        package.loaded.main=nil;require('main')
+    end
+    newPanels()
+    local o=ore(true,250,false)
+    offer(o)
+    findButton('表面照色',viewportWidgets[1]):click();pause()
+    local coat=counterToggle()
+    if coat.IsOn then coat:click();refresh() end
+    currentPawn=workbench;workbench.CurrentVoxelWorldCtl=nil;refresh()
+    local polish=findToggle('抛光石全抛')
+    if not polish.IsOn then polish:click();refresh() end
+    local precision=findToggle('精密小凿单区')
+    assert(precision and precision.IsOn,'precision should initially be on')
+    precision:click();refresh()
+    local saved=loadfile('memory/settings.lua')()
+    assert(saved.precisionEnabled==false and saved.counterCoatVisible==false and saved.polishEnabled==true,'missing precision, counter coat or polish preference')
+    assert(saved.benchCoatVisible and not saved.showBenchTags and saved.showCounterTags)
+    local before=samples
+    restart();local nextOre=ore(false,360,false);offer(nextOre)
+    assert(samples==before and not nextOre.CurrentVoxelWorld.mesh and nextOre.calls==0)
+    findButton('表面照色',viewportWidgets[1]):click();pause()
+    assert(not counterToggle().IsOn and not nextOre.CurrentVoxelWorld.mesh,'counter forced visible after restart')
+    counterToggle():click();refresh()
+    assert(nextOre.CurrentVoxelWorld.mesh:IsVisible())
+    currentPawn=workbench;refresh()
+    polish=findToggle('抛光石全抛')
+    assert(Polish.isEnabled() and polish.IsOn,'polish did not restore')
+    precision=findToggle('精密小凿单区');assert(not precision.IsOn,'disabled precision was lost')
+    precision:click();refresh()
+    polish:click();refresh();restart();refresh()
+    assert(findToggle('精密小凿单区').IsOn,'enabled precision was lost')
+    assert(not Polish.isEnabled() and not findToggle('抛光石全抛').IsOn,'disabled polish was lost')
+    assert(loadfile('memory/settings.lua')().counterCoatVisible==true)
+end)
+local tAccess=check('each detector runs only when owned; reports only that channel even after purchase',function()
+    newPanels();currentPawn=walking;desk.GuestOnTable=false;refresh()
+    local o=ore(true,250,false);local calls={relic=0,corruption=0,activation=0}
+    function o:HaveRelicActorContained(out) calls.relic=calls.relic+1;out.Have=false end
+    function o:IsHavingCorruption(out) calls.corruption=calls.corruption+1;out.HaveCorruption=true end
+    local ratio=api.CalculateActivationRatio
+    function api:CalculateActivationRatio(...) calls.activation=calls.activation+1;return ratio(self,...) end
+    card['Voxel World Ctl']=o;desk.WBP_InfoClickOre=card
+    own({relic=true});offer(o)
+    local win=viewportWidgets[1]
+    local inspect=findButton('一键检测',win)
+    assert(inspect._isEnabled and not findButton('表面照色',win)._isEnabled)
+    inspect:click();refresh()
+    assert(calls.relic==1 and calls.corruption==0 and calls.activation==0,'unowned detector ran')
+    assert(hasText(box,'遗物：无') and not hasText(box,'腐化') and not hasText(box,'活化'))
+    assert(hasTag('遗物:无') and not hasTag('腐化') and not hasTag('活化'))
+    own({corruption=true});inspect:click();refresh()
+    assert(calls.relic==1 and calls.corruption==1 and calls.activation==0)
+    assert(hasTag('腐化:【有】') and not hasTag('遗物') and not hasText(box,'活化'))
+    own({activation=true});inspect:click();refresh()
+    assert(calls.relic==1 and calls.corruption==1 and calls.activation==1)
+    assert(hasText(box,'活化：25.0%%') and not hasTag('腐化') and not hasText(box,'遗物'))
+    workbench.OreStorage['WBP Storage Click Ore']=card
+    deposit(o);desk.GuestOnTable=false;currentPawn=walking;refresh()
+    assert(hasText(box,'活化：25.0%%') and not hasText(box,'遗物') and not hasText(box,'腐化'))
+    workbench.OreStorage['WBP Storage Click Ore']=nil;api.CalculateActivationRatio=ratio
+end)
+local tNoTools=check('no tools blocks counter and workbench scans and torch but not the loupe',function()
+    for _,mode in ipairs({'counter','workbench'}) do
+        currentPawn=walking;desk.GuestOnTable=false;refresh();newPanels()
+        own({})
+        local o=gemstone();local before=samples
+        o.CurrentVoxelWorld.CustomWorldBounds.Max=vec(2,2,2) -- 单体素手电样本以原点为中心
+        card['Voxel World Ctl']=o
+        if mode=='counter' then offer(o) else
+            o.AsGood=false;currentPawn=workbench;workbench.CurrentVoxelWorldCtl=o;refresh()
+        end
+        local win=viewportWidgets[1]
+        local inspect,light,loupe=findButton('一键检测',win),findButton('表面照色',win),findButton('放大镜',win)
+        assert(not inspect._isEnabled and not light._isEnabled and loupe._isEnabled,'unowned buttons not disabled')
+        inspect:click();light:click();pause()
+        assert(o.calls==0 and samples==before and not o.CurrentVoxelWorld.mesh,'ran a locked tool')
+        loupe:click();pause();assert(o.discovered,'loupe incorrectly locked')
+        own({light=true});t=t+2;refresh()
+        assert(light._isEnabled and not inspect._isEnabled,'torch purchase not detected')
+        light:click();pause();assert(samples>before and o.calls==0,'independent flashlight failed')
+        own({relic=true});t=t+2;refresh()
+        assert(inspect._isEnabled);inspect:click();refresh()
+        assert(o.calls==1 and hasText(box,'遗物：【有】') and not hasText(box,'活化') and not hasText(box,'腐化'))
+    end
+end)
+local tPrecision=check('workbench tick releases a precision stop on toggle off, mouse up or station change',function()
+    newPanels();currentPawn=walking;desk.GuestOnTable=false;refresh()
+    local h=mockHandling
+    local o=gemstone();local w=o.CurrentVoxelWorld
+    o.AsGood=false;workbench.CurrentVoxelWorldCtl=o
+    currentPawn=workbench;refresh()
+    local sw=findToggle('精密小凿单区');assert(sw and sw.IsOn)
+    local target=obj({CT_TargetX=0,CT_TargetY=0,CT_TargetZ=0,CT_TargetBusy=0,ticking=true})
+    function target:HasPrecisionTarget() return true end
+    function target:IsComponentTickEnabled() return self.ticking end
+    function target:SetComponentTickEnabled(on) self.ticking=on end
+    function w:IsCreated() return true end
+    PropertyTypes={IntProperty='int',ByteProperty='byte'}
+    function RegisterCustomProperty() end
+    h.tool=obj({PrecisionTarget=target,GetFullName=function() return 'BP_Tool_Chisel_Precision_C /Game/Test' end})
+    function h:SetUseBlocked(reason,on) assert(reason=='CounterToolsPrecision');self.stop=on;if on then self.state=3 end end
+    function player:IsInputKeyDown(key) assert(key.KeyName=='LeftMouseButton');return self.down end
+    local get=api.GetVoxelsValueAndMaterial
+    function api:GetVoxelsValueAndMaterial(out,world,ps)
+        assert(world==w and #ps==1);out[1]=param({Position=ps[1],Value=1})
+    end
+    local function use(pressed)
+        local hook=assert(hooks['/Script/GCMC.ToolHandlingComponent:'..(pressed and 'HandleUsePressed' or 'HandleUseReleased')])
+        hook.pre(param(h))
+        if hook.post then hook.post(param(h)) end
+    end
+    for _,action in ipairs({'release','disable','leave'}) do
+        player.down=true;h.state=4;use(true);frame();frame()
+        assert(h.stop and not target.ticking,'did not stop the tool')
+        if action=='release' then player.down=false;use(false);frame()
+        elseif action=='disable' then sw:click();frame()
+        else currentPawn=walking;refresh() end
+        assert(not h.stop and target.ticking,action..' left a locked tool')
+        if action=='disable' then sw:click();refresh() end
+    end
+    api.GetVoxelsValueAndMaterial=get
+end)
+assert(tAccess and tNoTools and tPrecision)
+assert(tDrill and tPersistent)
 assert(tReload and tFast and tKnown and tPreview and tNear)
 assert(tLoupe and tLoupeBatch and tBoundsRetry and tLoupeStop and tObserveStop and tBenchLoupe)
 assert(tStorage and tIdle and tTaken and tCut and tReused and tSeparate and tFlag and tToggle and tBenchTools)

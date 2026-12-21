@@ -15,12 +15,14 @@ import sys
 from pathlib import Path
 
 SUITES = [
-    ("panel", 12),
-    ("counter", 32),
+    ("panel", 13),
+    ("counter", 37),
     ("loupe", 20),
     ("display", 20),
     ("geometry", 3),
     ("polish", 15),
+    ("tools", 4),
+    ("precision", 7),
 ]
 
 HARNESS = r"""

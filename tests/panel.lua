@@ -646,4 +646,23 @@ check('reused button addresses do not suppress a new toolbar label',function()
     assert(findButton('一键检测',win) and findButton('≡',win) and findButton('放大镜',win),'stale label cache')
 end)
 
+check('precision is a separate workbench toggle and stays wired after a load',function()
+    resetAll()
+    local h,player,ctx=makeHandlers(),obj(),obj()
+    local calls,enabled=0,nil
+    h.onTogglePrecision=function(on) calls=calls+1;enabled=on end
+    local vm=workbenchVM({precisionEnabled=true,polishEnabled=false})
+    panel.updateCounter(ctx,player,counterVM(),h)
+    assert(not findToggle('精密小凿单区',viewportWidgets[1]))
+    panel.updateWorkbench(ctx,player,vm,h)
+    local old=viewportWidgets[2]
+    local sw=findToggle('精密小凿单区',old)
+    assert(sw and sw.IsOn and not findToggle('抛光石全抛',old).IsOn,'missing precision toggle')
+    sw.IsOn=false;panel.pollInputs();vm.precisionEnabled=false
+    assert(calls==1 and enabled==false and h.calls.move==0)
+    old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
+    panel.updateWorkbench(ctx,player,vm,h)
+    local fresh=findToggle('精密小凿单区',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
+end)
 assert(failures == 0, failures .. ' panel failures')

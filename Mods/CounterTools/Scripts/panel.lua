@@ -322,6 +322,19 @@ local function syncPanelPosition(ui, vm)
     setPanelPosition(ui, x, y)
 end
 
+local function syncToolButtons(ui, vm)
+    local detect = vm.canInspect ~= false
+    local light = vm.canLight ~= false
+    if ui.canInspect ~= detect then
+        ui.canInspect = detect
+        ui.btnInspect:SetIsEnabled(detect)
+    end
+    if ui.canLight ~= light then
+        ui.canLight = light
+        ui.btnLight:SetIsEnabled(light)
+    end
+end
+
 local function syncLoupeButton(ui, vm)
     if not ui or not valid(ui.btnLoupe) then return end
     local busy = vm and vm.loupeBusy and true or false
@@ -331,6 +344,7 @@ local function syncLoupeButton(ui, vm)
     pcall(function() ui.btnLoupe:SetSelected(busy) end)
 end
 
+local nextInputPoll = 0
 local function ensureHooks()
     if hooksReady then return end
     loadAsset(PATH_BUTTON)
@@ -349,7 +363,7 @@ local function ensureHooks()
             RegisterHook(TGL_CLICK_FN, function(selfP)
                 local w = selfP and selfP:get()
                 local rec = tglCallbacks[addr(w)]
-                if rec then rec.dirty = true end
+                if rec then nextInputPoll = 0 end
             end)
         end
     end)
@@ -359,7 +373,15 @@ local function ensureHooks()
     end
 end
 
-function M.pollInputs()
+function M.pollInputs(busy)
+    pollDragHandle(counterUI)
+    pollDragHandle(workbenchUI)
+    -- 连续凿石期间只降频轮询兜底，点击事件和拖动仍每帧响应。
+    if busy then
+        local now = os.clock()
+        if now < nextInputPoll then return end
+        nextInputPoll = now + 0.125
+    end
     for a, rec in pairs(btnCallbacks) do
         if valid(rec.widget) then
             local okP, isPressed = pcall(function()
@@ -383,7 +405,6 @@ function M.pollInputs()
             local okVal, cur = pcall(function() return rec.widget.IsOn and true or false end)
             if okVal and cur ~= rec.lastOn then
                 rec.lastOn = cur
-                rec.dirty = nil
                 if rec.cb then
                     local ok, err = pcall(rec.cb, cur)
                     if not ok then logFn('开关回调异常：' .. tostring(err)) end
@@ -393,8 +414,6 @@ function M.pollInputs()
             tglCallbacks[a] = nil
         end
     end
-    pollDragHandle(counterUI)
-    pollDragHandle(workbenchUI)
 end
 
 M.syncToggles = M.pollInputs
@@ -442,7 +461,7 @@ local function destroyToolbar(ui)
         end
     end
     for key, rec in pairs(tglCallbacks) do
-        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.tglRec then
+        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.tglRec or rec == ui.precisionRec then
             tglCallbacks[key] = nil
         end
     end
@@ -524,6 +543,7 @@ function M.updateCounter(ctx, player, vm, handlers)
     end
     syncPanelPosition(ui, vm)
     syncLoupeButton(ui, vm)
+    syncToolButtons(ui, vm)
 
     local label = vm.lit and '关闭照色' or '表面照色'
     if vm.lightBusy then label = ('照色 %d/%d'):format(vm.lightDone or 0, vm.lightTotal or 0) end
@@ -619,9 +639,9 @@ local function buildLines(tag, r)
         lines:AddChildToVerticalBox(row):SetHorizontalAlignment(2)
     end
     if r.result then
-        line('遗','物:',r.relic and '【有】' or formatFlag(r.relic),r.relic and gold)
-        line('腐','化:',r.corruption and '【有】' or formatFlag(r.corruption),r.corruption and rust)
-        line('活','化:',r.activation or '?',r.activationRatio and r.activationRatio>0 and prism)
+        if r.relic ~= nil then line('遗','物:',r.relic==true and '【有】' or formatFlag(r.relic),r.relic==true and gold) end
+        if r.corruption ~= nil then line('腐','化:',r.corruption==true and '【有】' or formatFlag(r.corruption),r.corruption==true and rust) end
+        if r.activation then line('活','化:',r.activation,r.activationRatio and r.activationRatio>0 and prism) end
     end
     if r.colors then
         local n = #r.colors
@@ -867,7 +887,9 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     local polishBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() polishBar:SetVisibility(VIS_SELF_INVIS) end)
     local tglPolish, tglRec = makeToggle(ctx, player, '抛光石全抛', vm.polishEnabled, handlers.onTogglePolish)
+    local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿单区', vm.precisionEnabled, handlers.onTogglePrecision)
     local descText = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
+    addHChild(polishBar, tglPrecision, 0, 12, 2)
     addHChild(polishBar, tglPolish, 0, 8, 2)
     addHChild(polishBar, descText, 0, 0, 2)
     addVChild(root, polishBar, 0, 0)
@@ -893,6 +915,8 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         coatRec = coatRec,
         tglPolish = tglPolish,
         tglRec = tglRec,
+        tglPrecision = tglPrecision,
+        precisionRec = precisionRec,
         descText = descText,
         statusText = statusText,
         posNorm = nil,
@@ -933,6 +957,7 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
     end
     syncPanelPosition(ui, vm)
     syncLoupeButton(ui, vm)
+    syncToolButtons(ui, vm)
 
     local hasCoat = vm.coatOn ~= nil
     local lightActive = vm.lightBusy or hasCoat
@@ -961,6 +986,10 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         ui.tglCoat:SetIsOn(vm.coatOn, false, false)
     end
 
+    if vm.precisionEnabled ~= nil and ui.precisionRec.lastOn ~= vm.precisionEnabled then
+        ui.precisionRec.lastOn = vm.precisionEnabled
+        ui.tglPrecision:SetIsOn(vm.precisionEnabled, false, false)
+    end
     local on = vm.polishEnabled and true or false
     if ui.tglRec and ui.tglRec.lastOn ~= on then
         ui.tglRec.lastOn = on
@@ -1007,8 +1036,12 @@ function M.updateCardReadout(ctx, player, box, r, colors)
         return false
     end
     local boxAddr = addr(box)
-    local needBuild = not cardUI or not valid(cardUI.root) or addr(cardUI.root:GetParent()) ~= boxAddr
-    if needBuild then
+    local root = cardUI and cardUI.root
+    local parent = valid(root) and root:GetParent() or nil
+    if valid(root) and not valid(parent) and cardUI.boxAddr == boxAddr then
+        -- 原版重排详情时会移除附加行。复用同一张卡的文字，避免每次凿击都重建控件。
+        assert(valid(box:AddChildToVerticalBox(root)), '无法恢复矿石读数行')
+    elseif not valid(root) or addr(parent) ~= boxAddr then
         M.clearCardReadout()
         local root = spawnWidget('/Script/UMG.SizeBox', box)
         root:SetVisibility(VIS_HIT_INVIS)
@@ -1028,17 +1061,16 @@ function M.updateCardReadout(ctx, player, box, r, colors)
         addVChild(lines, tColor, 0, 2)
 
         assert(valid(box:AddChildToVerticalBox(root)), '无法添加矿石读数行')
-        cardUI = {root = root, relic = tRel, corrupt = tCor, active = tAct, color = tColor}
+        cardUI = {boxAddr = boxAddr, root = root, relic = tRel, corrupt = tCor, active = tAct, color = tColor}
     end
 
     if cardUI.key == r.key and cardUI.result == r.result and cardUI.colors == colors then return true end
     cardUI.key, cardUI.result, cardUI.colors = r.key, r.result, colors
     cardUI.color:SetVisibility(colors and VIS_HIT_INVIS or VIS_COLLAPSED)
     if colors then setText(cardUI.color, '照色：' .. table.concat(colors,'、'), COL.parchment) end
-    local vis = r.result and VIS_HIT_INVIS or VIS_COLLAPSED
-    cardUI.relic:SetVisibility(vis)
-    cardUI.corrupt:SetVisibility(vis)
-    cardUI.active:SetVisibility(vis)
+    cardUI.relic:SetVisibility(r.result and r.relic ~= nil and VIS_HIT_INVIS or VIS_COLLAPSED)
+    cardUI.corrupt:SetVisibility(r.result and r.corruption ~= nil and VIS_HIT_INVIS or VIS_COLLAPSED)
+    cardUI.active:SetVisibility(r.result and r.activation and VIS_HIT_INVIS or VIS_COLLAPSED)
     if not r.result then return true end
     local relCol = r.relic == true and COL.relic or COL.muted
     local corCol = r.corruption == true and COL.corrupt or COL.muted
