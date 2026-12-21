@@ -81,7 +81,7 @@ CHANGELOG.md                版本记录
 python tests/run_tests.py --lua53 "C:/Program Files/Cheat Engine 7.5/lua53-64.dll"
 ```
 
-或设置环境变量 `LUA53_DLL` 后运行 `python tests/run_tests.py`。测试用模拟对象覆盖面板、柜台/工作台流程、工具持有判断、精密小凿单区、放大镜视线几何、照色、边界与抛光状态。
+或设置环境变量 `LUA53_DLL` 后运行 `python tests/run_tests.py`。测试用模拟对象覆盖面板、柜台/工作台流程、工具持有判断、精密小凿自动停止、放大镜视线几何、照色、边界与抛光状态。
 
 重新打包发布文件：
 
