@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.1.0**.
+Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.2.0**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -13,14 +13,14 @@ Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.1.0**.
 - **Surface coloring**: samples only outer surfaces and labels colors from the in-game codex; no x-ray vision. Cached across purchases and storage. Counter and workbench visibility are saved independently.
 - **Whetstone polish-all**: after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
 - **Precision chisel single-cell mode**: on the workbench (enabled by default), holding the precision chisel locks the selected voxel so repeated strikes stay on that cell. Each strike keeps vanilla damage, timing, and durability; the lock stops automatically when the cell is chiseled through or the mouse button is released. Ordinary chisels, drills, and whetstones are unaffected.
-- **Automatic loupe identification**: identifies exposed, line-of-sight visible gems group by group using the game's native grouping and completion events, preserving vanilla observation duration and `IdentifySpeed` scaling. Hidden cavities and gems behind rock or bent bores are skipped. Cancels on manual lens use, menus, pause, purchase, ore switch, cutting, or leaving the seat.
+- **Automatic loupe identification**: identifies visible gems and mineral outcrops on the current ore one by one, keeping vanilla observation time and skill bonuses and triggering the codex, merchant investigation, and anomaly events normally; reports checked stones, newly identified count, and "no new outcrop" results; can be cancelled at any time.
 
 ## Install
 
 Download from the Releases page:
 
-- **`CounterTools-v1.1.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.1.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.2.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.2.0.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -40,7 +40,7 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - Single-player only; untested alongside other UE4SS mods that hook the same functions.
 - Back up saves first (`%LOCALAPPDATA%\GCMC\Saved\SaveGames`).
 - Surface coloring is an outer-surface approximation and may miss tiny bevels or deep recesses.
-- Loupe visibility uses voxel straight-line geometry; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
+- The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
 - Polish-all keeps the vanilla ~8% damage floor and does not repair gems to 0%.
 - Precision chisel single-cell mode locks the native selection at mouse-down; release the button to pick a new cell. It depends on internal offsets for Build 27375866 and may need updating after a game patch.
 - Check `GCMC\Binaries\Win64\ue4ss\UE4SS.log` for lines tagged `[CounterTools]`.

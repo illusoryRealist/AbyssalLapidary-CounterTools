@@ -107,7 +107,7 @@ end
 local function trace(g,k,cone)
     local al,bl,cl,ah,bh,ch,dx,dy,dz = table.unpack(cone)
     if not hasWidth(al,bl,cl,ah,bh,ch) then return end
-    local x,y,z = 1,0.5,0.5
+    local x,y,z = 1,cone[10],cone[11]
     while true do
         local lo,hi = crossFirst(x,y,z,al,bl,cl,ah,bh,ch)
         if lo then
@@ -133,31 +133,45 @@ local function trace(g,k,cone)
     end
 end
 
--- 以露出面的中心为起点，沿法线向外，两个侧向各有正负两种选择。
+-- 先查面中心；中心被遮挡时，再从面内四角寻找有宽度的直线视野。
+local function addOrigin(g,face,y,z)
+    local offsets,inf = g.offsets,math.huge
+    local u,v = offsets[(face+1)%6+1],offsets[(face+3)%6+1]
+    for i=-1,1,2 do for j=-1,1,2 do
+        g.sight[#g.sight+1] = {0,0,0,inf,inf,inf,offsets[face],i*u,j*v,0.5-i*y,0.5-j*z}
+    end end
+end
+
 local function lineOfSight(g,n,face)
     if not g.sight then
-        local offsets, inf = g.offsets, math.huge
-        local u,v = offsets[(face+1)%6+1],offsets[(face+3)%6+1]
-        g.sight = {}
-        for i=-1,1,2 do for j=-1,1,2 do
-            g.sight[#g.sight+1] = {0,0,0,inf,inf,inf,offsets[face],i*u,j*v}
-        end end
+        g.sight,g.edges = {},false
+        addOrigin(g,face,0,0)
     end
-    if trace(g,n,table.remove(g.sight)) then g.sight = nil; return true end
-    if #g.sight == 0 then g.sight = nil; return false end
+    for i=1,5 do
+        if trace(g,n,table.remove(g.sight)) then g.sight = nil; return true end
+        if #g.sight == 0 then
+            if g.edges then g.sight = nil; return false end
+            g.edges = true
+            for y=-1,1,2 do for z=-1,1,2 do addOrigin(g,face,y*0.375,z*0.375) end end
+        end
+        if os.clock() >= g.deadline then return end
+    end
 end
 
 local function exposed(g,k)
     if cell(g,k) ~= SOLID then return false end
+    g.solid = true
     for face=g.face or 1,6 do
         local n = k+g.offsets[face]
         local v = cell(g,n)
         if v == OUTSIDE then g.face = nil; return true end
         if v == OPEN then
+            g.open = true
             local visible = lineOfSight(g,n,face)
             if visible == nil then g.face = face; return nil end
             if visible then g.face = nil; return true end
         elseif v == AIR then
+            g.air = true
             g.face = face
             g.cells[n] = VISITING
             g.walk = {stack={n},seen={n}}
@@ -166,6 +180,17 @@ local function exposed(g,k)
     end
     g.face = nil
     return false
+end
+
+function M.manualContact(world,point)
+    local g = gridFor(world)
+    if not g then return '边界未就绪' end
+    local k = index(g,point)
+    if cell(g,k) ~= SOLID then return '非实心' end
+    for _,offset in ipairs(g.offsets) do
+        if cell(g,k+offset) ~= SOLID then return '邻接空气' end
+    end
+    return '六面均实心'
 end
 
 function M.start(ore,minerals,lens)
@@ -179,7 +204,7 @@ function M.start(ore,minerals,lens)
     job.total = data.TotalVoxelNum
     job.voxel = StaticFindObject('/Script/Voxel.Default__VoxelGCMC')
     job.groups = #data.ContinuousMineralVoxelGroups
-    if job.groups == 0 and job.total > 0 then job.skipped = true end
+    if job.groups == 0 then job.skipped = true end
     job.game = StaticFindObject('/Script/Engine.Default__GameplayStatics')
     return job
 end
@@ -194,11 +219,12 @@ local function observe(job,info,target)
     job.observing = target
 end
 
-local function isGem(job,group)
+local function isMineral(job,group)
     local name = group.MineralIdentificationInfo.MineralName:ToString()
-    local material = job.minerals:FindRow(name)
-    assert(material, '放大镜：未找到矿物表行')
-    return material.GemRank > 0
+    -- 原版镜片也能鉴定 GemRank 为 0 的露头；Empty 是矿物表的空材质。
+    if name == 'Empty' or name == 'None' then return false end
+    assert(job.minerals:FindRow(name), '放大镜：未找到矿物表行')
+    return true
 end
 
 -- 只在提交的这一刻借用镜片。结构体是原位引用，保存字段值才能还原手动目标。
@@ -240,10 +266,13 @@ local function resolveTarget(job,data,groups,target)
     end
 end
 
-local function inspectGroup(job,data,group,points,count)
+local function inspectGroup(job,data,group,points,count,deadline)
     local p
     if job.groupId == nil then
-        if count == 0 or not isGem(job,group) then return true end
+        if count == 0 then return true end
+        job.hasPoints = true
+        if not isMineral(job,group) then return true end
+        job.hasMineral = true
         p = points[1]
         if job.voxel:IsVoxelInIdentifiedContinuousMineralGroup(data,p) then return true end
         job.groupId = group.GroupId
@@ -258,12 +287,23 @@ local function inspectGroup(job,data,group,points,count)
     if count > SCAN_STEPS and slot > 1 then
         slot = slot == 2 and count or slot-1
     end
-    if not g.candidate then g.candidate = index(g,p or points[slot]) end
+    if not g.candidate then
+        p = p or points[slot]
+        local x,y,z = p.X-g.x,p.Y-g.y,p.Z-g.z
+        if x<1 or x>g.w or y<1 or y>g.h or z<1 or z>g.d then
+            job.cursor = job.cursor+1
+            return job.cursor > count
+        end
+        g.inBounds = true
+        g.candidate = z*g.plane+y*g.row+x
+    end
+    g.deadline = deadline
     local hit = exposed(g,g.candidate)
     if hit == nil then return false end
     local k = g.candidate
     g.candidate = nil
     if hit then
+        g.visible = true
         job.ready = {group=job.group,id=job.groupId,slot=slot,cell=k}
         return true
     end
@@ -282,7 +322,7 @@ local function scan(job,data,groups,deadline)
         end
         if job.grid and job.grid.walk then
             walkAir(job.grid)
-        elseif inspectGroup(job,data,group,points,count) then
+        elseif inspectGroup(job,data,group,points,count,deadline) then
             job.group, job.cursor, job.groupId = job.group+1, 1, nil
             group = nil
         end
@@ -330,6 +370,24 @@ function M.step(job,deadline,preview)
     if job.ready or job.group <= job.groups then return false end
     if job.observing then return false,true end
     return true
+end
+
+-- 每块只记走到的最远阶段，不输出内部矿物、位置或数量。
+function M.outcome(job)
+    if job.failed then return '出错' end
+    if job.groups == 0 then return '无分组' end
+    if job.skipped then return '跳过' end
+    if job.identified > 0 then return '成功' end
+    if not job.hasPoints then return '空坐标' end
+    if not job.hasMineral then return '空材质' end
+    local g = job.grid
+    if not g then return '已鉴定' end
+    if not g.inBounds then return '坐标越界' end
+    if not g.solid then return '非实心' end
+    if g.visible then return '提交前已鉴定' end
+    if g.open then return '视线遮挡' end
+    if g.air then return '封闭空气' end
+    return '无邻接空气'
 end
 
 return M

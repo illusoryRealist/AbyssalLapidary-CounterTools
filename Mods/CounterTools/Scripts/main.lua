@@ -603,6 +603,35 @@ local function loupeBlocked(lens, player)
     end
 end
 
+local manualHook
+local function compareManual(selfP)
+    if activeMode ~= 'counter' or not session then return end
+    local lens = selfP:get()
+    if not valid(lens) or not lens.ShowingMonocle then return end
+    local ore = lens.TraceVoxelWorldCtl
+    local row = session.rows[id(ore)]
+    local last = row and row.lastCheck
+    if not last or ore.InStorage or ore.Calculating then return end
+    local world,data = ore.CurrentVoxelWorld,ore['Output Data']
+    if id(world) ~= last.world or id(data) ~= last.data or data.TotalVoxelNum ~= last.total
+        or #data.ContinuousMineralVoxelGroups ~= last.groups then
+        log(('手动鉴定对照 #%02d：矿石数据已变化'):format(row.slot))
+        return
+    end
+    local info = lens.CurrentIdentification
+    local material = asset(TABLE):FindRow(info.MineralName:ToString())
+    local contact = Loupe.manualContact(world,lens.CurrentPosition)
+    log(('手动鉴定对照 #%02d：上次新鉴定 %d 颗 · %s · GemRank=%s · %s'):format(
+        row.slot,last.identified,last.sampled and '已查表面' or '未进入表面检查',
+        tostring(material and material.GemRank),contact))
+end
+
+local function attachManualHook()
+    RegisterHook('/Game/AGCMC/CharacterAndItem/Goggle/BP_Monocle.BP_Monocle_C:OnComplete_B2BD0E944782159759875B9CC8CEC324',
+        function(selfP) guarded(compareManual,selfP) end)
+    manualHook = true
+end
+
 local function toggleLoupe(mode)
     local current, station, player = detectStation()
     if activeMode ~= mode or current ~= mode or id(station) ~= id(activeStation) then return end
@@ -627,6 +656,7 @@ local function toggleLoupe(mode)
     local blocked = loupeBlocked(lens,player)
     if blocked then loupeMessage(blocked); return end
     local minerals = asset(TABLE)
+    if mode == 'counter' and not manualHook then guarded(attachManualHook) end
     local jobs = {}
     for i,r in ipairs(rows) do
         local ok, job = pcall(Loupe.start, r.ore, minerals, lens)
@@ -634,7 +664,7 @@ local function toggleLoupe(mode)
         job.key = r.key
         jobs[i] = job
     end
-    loupe = {mode=mode, station=id(station), lens=lens, counter=session, jobs=jobs,
+    loupe = {mode=mode, station=id(station), lens=lens, counter=session, jobs=jobs, stages={},
         total=#jobs, index=1, identified=0, failed=0, skipped=0}
 end
 
@@ -682,6 +712,17 @@ local function advanceLoupe()
         if i == run.index and (job.done or job.failed or job.skipped) then
             if job.failed then run.failed = run.failed+1
             elseif job.skipped then run.skipped = run.skipped+1 end
+            if current then
+                local stage = Loupe.outcome(job)
+                run.stages[stage] = (run.stages[stage] or 0)+1
+            end
+            local row = current and session.rows[job.key]
+            if row then
+                row.lastCheck = job.done and not job.skipped and {
+                    world=job.worldId, data=job.dataId, total=job.total, groups=job.groups,
+                    identified=job.identified, sampled=job.grid~=nil,
+                } or nil
+            end
             run.jobs[i] = nil
             run.index = i+1
         end
@@ -690,6 +731,19 @@ local function advanceLoupe()
     if run.index <= run.total then return end
     loupe = nil
     local text = ('放大镜：新鉴定 %d 颗'):format(run.identified)
+    if mode == 'counter' then
+        session.loupeChecks = (session.loupeChecks or 0)+1
+        local parts = {}
+        for stage,count in pairs(run.stages) do parts[#parts+1] = stage..'='..count end
+        table.sort(parts)
+        log(('放大镜阶段（按块）第 %d 次：%s'):format(session.loupeChecks,table.concat(parts,' · ')))
+        local checked = run.total-run.skipped-run.failed
+        local result = ('新鉴定 %d 颗'):format(run.identified)
+        if run.identified == 0 and checked == run.total and checked > 0 then
+            result = '未发现待鉴定露头'
+        end
+        text = ('放大镜第 %d 次：已查 %d 块，%s'):format(session.loupeChecks,checked,result)
+    end
     if run.skipped > 0 then text = text .. (' · 跳过 %d 块'):format(run.skipped) end
     if run.failed > 0 then text = text .. (' · %d 块出错，详见 UE4SS.log'):format(run.failed) end
     loupeMessage(text)

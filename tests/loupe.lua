@@ -48,7 +48,7 @@ local function fixture(half)
     function api:GetBounds(w) assert(world==w);return {Min=w.CustomWorldBounds.Min} end
     function api:FindRow(name)
         if name=='missing' then return end
-        return {GemRank=name=='stone' and 0 or 1}
+        return {GemRank=(name=='stone' or name=='Empty') and 0 or 1}
     end
     function api:GetVoxelsValueAndMaterial(out,w,ps)
         assert(w==world and #ps<=256,'wrong world or unbounded density batch')
@@ -196,11 +196,11 @@ check('a nonempty stone with no calculated groups is skipped rather than declare
     local o,w=fixture(3);local job=o:run()
     assert(job.skipped and #o.marks==0 and w.batches==0)
 end)
-check('one mark per exposed gem; hidden twin, rock, known gem and covered color stay untouched',function()
+check('one mark per exposed gem; hidden twin, empty material, known gem and covered color stay untouched',function()
     local o=fixture(6)
     o:gem('blue',vec(5,0,0),vec(6,0,0),vec(6,0,1))
     o:gem('blue',vec(-5,0,0))
-    o:gem('stone',vec(0,6,1))
+    o:gem('Empty',vec(0,6,1))
     o:gem('red',vec(0,0,-6))
     o.known[o:gem('green',vec(0,-6,0))]=true
     local job=o:run()
@@ -242,6 +242,17 @@ check('a narrow slanted opening can expose a gem with all six axial views blocke
     for i=1,9 do o:hole(-i,0,i-1);o:hole(-i,0,i) end
     assert(o:run().identified==1 and o.events==1,'missed slanted sightline')
 end)
+check('an angled slit can reveal just the edge of a gem face',function()
+    for _,sign in ipairs({-1,1}) do
+        local o=fixture(8)
+        o:gem('blue',vec(0,0,0))
+        o:hole(1,0,0);o:hole(2,0,0)
+        for x=2,8 do o:hole(x,sign,0) end
+        -- y = 0.375 + 0.12 * distance crosses into the second row inside cell 2.
+        local job=o:run()
+        assert(job.identified==1 and o.events==1,'visible edge missed')
+    end
+end)
 check('air around a bend does not reveal a gem behind the wall or start observing it',function()
     local o=fixture(9)
     for x=1,5 do o:hole(x,0,0) end
@@ -276,8 +287,8 @@ check('an empty voxel left in stale group data cannot be marked',function()
     local o=fixture(4);o:gem('blue',vec(4,0,0));o:hole(4,0,0)
     assert(o:run().identified==0 and #o.marks==0)
 end)
-check('no gem and already identified gems require no density queries',function()
-    local o,w=fixture(5);o:gem('stone',vec(0,5,0));o.known[o:gem('red',vec(0,0,5))]=true
+check('empty material and already identified minerals require no density queries',function()
+    local o,w=fixture(5);o:gem('Empty',vec(0,5,0));o.known[o:gem('stone',vec(-5,0,0))]=true;o.known[o:gem('red',vec(0,0,5))]=true
     assert(o:run().identified==0 and w.batches==0)
 end)
 check('batch processing yields and aborts before marking if the stone changes',function()
@@ -311,4 +322,37 @@ check('native refusal cannot be reported as an identification',function()
     local o=fixture(3);o:gem('red',vec(-3,0,0));o.refuse=true
     local ok=pcall(o.run,o)
     assert(not ok and #o.marks==0 and o.events==0 and not o.lens.TraceVoxelWorldCtl)
+end)
+
+check('missing counter data cannot count as an inspected ore',function()
+    local o,w,d=fixture(3)
+    d.TotalVoxelNum=0
+    assert(o:run().skipped,'empty data reported as inspected')
+end)
+check('zero-result scans separate filtering, known groups, invalid density, cover and obstructed view',function()
+    for _,reason in ipairs({'空坐标','空材质','已鉴定','坐标越界','非实心','无邻接空气','封闭空气','视线遮挡'}) do
+        local o,w,d=fixture(7)
+        o:gem(reason=='空材质' and 'Empty' or 'red',vec(0,0,0))
+        if reason=='空坐标' then d.ContinuousMineralVoxelGroups[1].VoxelPositions={}
+        elseif reason=='已鉴定' then o.known[0]=true
+        elseif reason=='坐标越界' then d.ContinuousMineralVoxelGroups[1].VoxelPositions[1]=vec(20,0,0);o.at['20,0,0']=d.ContinuousMineralVoxelGroups[1]
+        elseif reason=='非实心' then o:hole(0,0,0)
+        elseif reason=='封闭空气' then o:hole(1,0,0)
+        elseif reason=='视线遮挡' then
+            for x=1,4 do o:hole(x,0,0) end
+            for y=1,7 do o:hole(4,y,0) end
+        end
+        local job=o:run()
+        assert(job.identified==0 and Loupe.outcome(job)==reason,reason)
+    end
+end)
+
+check('zero-rank surface minerals use normal timers and never reveal covered twins or empty cells',function()
+    local o,w,d=fixture(5)
+    o:gem('stone',vec(5,0,0));o:gem('stone',vec(-5,0,0))
+    o:gem('stone',vec(0,4,0));o:gem('Empty',vec(0,-5,0))
+    o.known[o:gem('stone',vec(0,0,5))]=true
+    local job=o:run()
+    assert(job.identified==2 and o.events==2 and #o.times==2,'missed zero-rank groups')
+    assert(o.known[0] and o.known[1] and not o.known[2] and not o.known[3])
 end)

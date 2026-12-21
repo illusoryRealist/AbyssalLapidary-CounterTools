@@ -1279,6 +1279,67 @@ local tKnown=check('a repeat press skips all eight known stones within one tick'
     for _,o in ipairs(batch) do assert(not o.discovered and not o.CurrentVoxelWorld.reads) end
     assert(done,'one tick per known stone')
 end)
+assert(check('counter gives distinct visible feedback on every zero-result scan',function()
+    newPanels()
+    local batch={}
+    for i=1,8 do batch[i]=gemstone();batch[i]['Output Data'].marked=true end
+    offer(table.unpack(batch))
+    for i=1,6 do
+        findButton('放大镜'):click();refresh()
+        assert(hasText(viewportWidgets[1],('放大镜第 %d 次：已查 8 块，未发现待鉴定露头'):format(i)),'missing feedback on scan '..i)
+    end
+    desk.GuestOnTable=false;refresh()
+    for _,o in ipairs(batch) do assert(not o.discovered and not o.CurrentVoxelWorld.reads) end
+end))
+assert(check('manual monocle compares a missed surface hit only on the same scanned counter ore',function()
+    newPanels()
+    local o=gemstone();offer(o)
+    o['Output Data'].marked=true
+    findButton('放大镜'):click();refresh()
+    local hook=assert(hooks['/Game/AGCMC/CharacterAndItem/Goggle/BP_Monocle.BP_Monocle_C:OnComplete_B2BD0E944782159759875B9CC8CEC324'],'no manual comparison')
+    local output,old={},print
+    print=function(s) output[#output+1]=s end
+    lens.TraceVoxelWorldCtl=o
+    local info=lens.CurrentIdentification
+    lens.CurrentIdentification=o['Output Data'].ContinuousMineralVoxelGroups[1].MineralIdentificationInfo
+    hook.pre(param(lens))
+    lens.ShowingMonocle=true;hook.pre(param(lens))
+    lens.TraceVoxelWorldCtl=gemstone();hook.pre(param(lens))
+    lens.TraceVoxelWorldCtl=nil;lens.CurrentIdentification=info;lens.ShowingMonocle=false;print=old
+    assert(#output==1 and output[1]:find('手动鉴定对照') and not o.discovered,'not restricted to manual hits on scanned stock')
+    desk.GuestOnTable=false;refresh()
+end))
+assert(check('zero scan reports one aggregate breakdown without a manual event',function()
+    newPanels()
+    local a,b=gemstone(),gemstone()
+    a['Output Data'].marked=true
+    b['Output Data'].ContinuousMineralVoxelGroups[1].VoxelPositions={}
+    offer(a,b)
+    local output,old={},print
+    print=function(s) if s:find('放大镜阶段') then output[#output+1]=s else old(s) end end
+    findButton('放大镜'):click();refresh();refresh()
+    print=old
+    desk.GuestOnTable=false;refresh()
+    assert(#output==1 and output[1]:find('已鉴定=1') and output[1]:find('空坐标=1'),'missing stage breakdown')
+end))
+assert(check('eight exposed rank-zero ores are inspected and a repeat scan has no new discoveries',function()
+    newPanels()
+    local batch={}
+    for i=1,8 do batch[i]=gemstone() end
+    local old=minerals.FindRow
+    function minerals:FindRow(key)
+        local row=old(self,key);row.GemRank=0;return row
+    end
+    offer(table.unpack(batch));findButton('放大镜'):click()
+    for i=1,20 do refresh() end
+    local count=0
+    for _,o in ipairs(batch) do if o.discovered and marked(o) then count=count+1 end end
+    findButton('放大镜'):click();refresh()
+    minerals.FindRow=old
+    local done=hasText(viewportWidgets[1],'未发现待鉴定露头')
+    desk.GuestOnTable=false;refresh()
+    assert(count==8 and done,'rank-zero discoveries: '..count)
+end))
 local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
     for _,action in ipairs({'buy','cancel'}) do
         newPanels()
