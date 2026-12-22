@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.2**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.3**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -12,20 +12,20 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.2**.
 - **One-click detection**: reads relic, corruption, and activation results for every displayed ore (including the one being inspected) or the current workbench ore. Owned detectors are detected automatically: only owned channels run, and buttons are disabled with a hint when the matching tool is missing; the completion message lists the channels used.
 - **Surface coloring**: shows outer-surface colors with in-game codex names, without x-ray vision; the button changes to "Cancel Coloring" while sampling. Cached across purchases and storage. Counter and workbench visibility are saved independently.
 - **Post-cut readout marker**: after an ore is cut, previous detection results are marked "before-cut readout, re-detect to refresh" and the mark clears after detection runs again.
-- **Whetstone polish-all**: enabled on the workbench by default; after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
+- **Whetstone polish-all**: enabled on the workbench by default; after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, including small damaged areas on large multi-facet surfaces, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
 - **Precision chisel auto-stop**: on the workbench (enabled by default), holding the precision chisel locks the selected voxel so repeated strikes stay on that cell. Each strike keeps vanilla damage, timing, and durability; the lock stops automatically when the cell is chiseled through or the mouse button is released. Ordinary chisels, drills, and whetstones are unaffected.
 - **Same-ore chaining**: off by default and requires Precision chisel auto-stop; after a selection is chiseled through, it checks the next selection and continues when it is the same ore type, pauses on a different or unconfirmed ore and resumes when returning to the same ore, and ends on mouse release.
 - **Hand drill precision mode**: when enabled on the workbench, holding the hand drill performs only one strike per press, stops automatically after the hit, and allows another strike after releasing the mouse button. Other tools are unaffected.
 - **Merchant purchase toolbar**: appears when the tea merchant or hardware store item window is open. The draggable toolbar offers a "Max Quantity" toggle and a "Buy All" button. With Max Quantity enabled, clicking an item buys its full stock once, and automatic row changes after a purchase do not buy the next item; Buy All first shows the total cost and, after confirmation, buys every in-stock item at maximum quantity, stopping if the balance is insufficient or stock changes. The counter toolbar returns when the shop window closes. The toolbar position and Max Quantity setting are saved.
 - **Shared status line**: the bottom line of the toolbar shows status messages, polish progress, and missing-tool hints, color-coded for normal, complete, and warning states.
-- **Automatic loupe identification**: identifies visible gems and mineral outcrops on the current ore one by one, keeping vanilla observation time and skill bonuses and triggering the codex, merchant investigation, and anomaly events normally; reports checked stones, newly identified count, and "no new outcrop" results; names the open window blocking a run when applicable; can be cancelled at any time.
+- **Automatic loupe identification**: identifies truly exposed gems and mineral outcrops on the current ore one by one and does not misidentify an inner mineral through an outer mineral layer, keeping vanilla observation time and skill bonuses and triggering the codex, merchant investigation, and anomaly events normally; reports checked stones, newly identified count, and "no new outcrop" results; names the open window blocking a run when applicable; can be cancelled at any time.
 
 ## Install
 
 Download from the Releases page:
 
-- **`CounterTools-v1.6.2-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.6.2.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.6.3-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.6.3.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 

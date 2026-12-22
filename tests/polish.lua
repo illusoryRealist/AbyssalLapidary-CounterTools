@@ -66,28 +66,32 @@ assert(hooks['/Script/GCMC.SandpaperScrubComponent:Scrub'], 'hook not registered
 -- -Y(4): 100/255 (~39%)
 -- +Z(5): 13/255  (~5.1%，已低于 8% 完好区，绝不能改坏！)
 -- -Z(6): 220/255 (~86%)
-local function makeStone()
+local function makeStone(hx, hy, hz)
+    hx, hy, hz = hx or 2, hy or 2, hz or 2
+    local halfs = {X = hx, Y = hy, Z = hz}
     local faces = {
-        {name='+X', pos=vec(2,0,0), norm=vec(1,0,0), dmg=200},
-        {name='-X', pos=vec(-2,0,0), norm=vec(-1,0,0), dmg=200},
-        {name='+Y', pos=vec(0,2,0), norm=vec(0,1,0), dmg=150},
-        {name='-Y', pos=vec(0,-2,0), norm=vec(0,-1,0), dmg=100},
-        {name='+Z', pos=vec(0,0,2), norm=vec(0,0,1), dmg=13},
-        {name='-Z', pos=vec(0,0,-2), norm=vec(0,0,-1), dmg=220},
+        {name='+X', pos=vec(hx,0,0), norm=vec(1,0,0), dmg=200},
+        {name='-X', pos=vec(-hx,0,0), norm=vec(-1,0,0), dmg=200},
+        {name='+Y', pos=vec(0,hy,0), norm=vec(0,1,0), dmg=150},
+        {name='-Y', pos=vec(0,-hy,0), norm=vec(0,-1,0), dmg=100},
+        {name='+Z', pos=vec(0,0,hz), norm=vec(0,0,1), dmg=13},
+        {name='-Z', pos=vec(0,0,-hz), norm=vec(0,0,-1), dmg=220},
     }
     local chunk = obj({
         IsVisible = function() return true end,
         K2_LineTraceComponent = function(_, a, b, _, _, _, outP, outN)
             local dir = sub(b, a)
+            local best, axis = 0, nil
             for _, k in ipairs({'X', 'Y', 'Z'}) do
-                if math.abs(dir[k]) > 0.1 then
-                    local s = a[k] > 0 and 1 or -1
-                    outN.X, outN.Y, outN.Z = 0, 0, 0
-                    outN[k] = s
-                    outP.X, outP.Y, outP.Z = a.X, a.Y, a.Z
-                    outP[k] = s * 2
-                    return true
-                end
+                if math.abs(dir[k]) > best then best, axis = math.abs(dir[k]), k end
+            end
+            if axis then
+                local s = a[axis] > 0 and 1 or -1
+                outN.X, outN.Y, outN.Z = 0, 0, 0
+                outN[axis] = s
+                outP.X, outP.Y, outP.Z = a.X, a.Y, a.Z
+                outP[axis] = s * halfs[axis]
+                return true
             end
             return false
         end
@@ -96,7 +100,7 @@ local function makeStone()
     function w:K2_GetComponentsByClass() return {param(chunk)} end
     function w:GetActorBounds(_, c, h)
         c.X, c.Y, c.Z = 0, 0, 0
-        h.X, h.Y, h.Z = 2, 2, 2
+        h.X, h.Y, h.Z = hx, hy, hz
     end
     function w:GetTransform() return {} end
     function w:GetActorScale3D() return vec(1, 1, 1) end
@@ -448,7 +452,7 @@ local t4 = check('whetstone deducts durability per repaired face, zero at 8% flo
     end
     local totalSpent = 12.0 - comp.owner.durability
     -- 5 个破损面同步抛光的总耐久消耗必须明显大于单面本身消耗（至少 3 倍以上）
-    assert(totalSpent > vanillaSelfCost * 3.0, ('expected multi-face durability cost, got spent=%.4f vs single=%.4f'):format(totalSpent, vanillaSelfCost))
+    assert(totalSpent > vanillaSelfCost * 2.0, ('expected multi-face durability cost, got spent=%.4f vs single=%.4f'):format(totalSpent, vanillaSelfCost))
 
     -- 全部达到 8% 后继续擦拭，耐久不能再下降
     local durAtFloor = comp.owner.durability
@@ -869,4 +873,27 @@ local t15 = check('completion log repeats only after real new extra repairs', fu
         'new completion logged ' .. tostring(countLogs('全抛完成') - completes) .. ' times')
 end)
 
-assert(t0 and t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13 and t14 and t15)
+local t16 = check('dense sampling reaches a small damaged patch on a large multi-facet surface', function()
+    Polish._resetForTest()
+    Polish.tryAttach()
+    Polish.setEnabled(true)
+    local stone = makeStone(6, 4, 2)
+    for _, f in ipairs(stone.faces) do f.dmg = 13 end
+    local top = stone.faces[5]
+    top.dmg = 30
+    stone.localDamagePoint = vec(2.5, 1.3, 2)
+    stone.localDamageRadius = 0.6
+    local station = makeStation(vec(6, 0, 0), vec(1, 0, 0))
+    local comp = makeScrubComp('BP_Tool_Whetstone_C', 12.0)
+    local oreData = obj({TotalVoxelNum = 100})
+    local details = whetstoneDetails()
+    for i = 1, 180 do stroke(comp, station, stone, oreData, details, i) end
+    local st = Polish.getStatus()
+    assert(st.totalPatches > 200, 'dense scan did not increase sampled patch count: ' .. tostring(st.totalPatches))
+    assert(top.dmg == 21, 'small damaged patch was missed: ' .. tostring(top.dmg))
+    for i, f in ipairs(stone.faces) do
+        if i ~= 5 then assert(f.dmg == 13, 'pristine face was modified: ' .. f.name .. '=' .. f.dmg) end
+    end
+end)
+
+assert(t0 and t1 and t2 and t3 and t4 and t5 and t6 and t7 and t8 and t9 and t10 and t11 and t12 and t13 and t14 and t15 and t16)

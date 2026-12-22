@@ -4,7 +4,7 @@ local SCAN_STEPS = 256
 local function valid(o) return o and o:IsValid() end
 
 -- FVoxelIntBox 的 Max 不包含在盒内；四周各留一格，六邻接不会跨行。
-local function gridFor(world)
+local function gridFor(world, minerals)
     local bounds = world.CustomWorldBounds
     if not bounds then return end
     local a, b = bounds.Min, bounds.Max
@@ -14,9 +14,61 @@ local function gridFor(world)
     local row, plane = w+2, (w+2)*(h+2)
     return {
         world=world, tools=StaticFindObject('/Script/Voxel.Default__VoxelDataTools'),
+        minerals=minerals, voxelLib=StaticFindObject('/Script/Voxel.Default__VoxelBlueprintLibrary'),
         x=a.X-1, y=a.Y-1, z=a.Z-1, w=w, h=h, d=d, row=row, plane=plane,
-        offsets={1,-1,row,-row,plane,-plane}, cells={},
+        offsets={1,-1,row,-row,plane,-plane}, cells={}, materials={},
     }
+end
+
+local function toIndex(v)
+    if type(v) == 'number' then return v end
+    if v == nil then return nil end
+    if type(v) == 'table' or type(v) == 'userdata' then
+        if v.get then
+            local ok, inner = pcall(function() return v:get() end)
+            if ok and inner ~= nil and inner ~= v then return toIndex(inner) end
+        end
+        if v.ToString then
+            local ok, text = pcall(function() return v:ToString() end)
+            if ok then return tonumber(text) end
+        end
+    end
+    return tonumber(tostring(v))
+end
+
+local function asString(v)
+    if type(v) == 'string' then return v end
+    if v == nil then return nil end
+    if type(v) == 'table' or type(v) == 'userdata' then
+        if v.get then
+            local ok, inner = pcall(function() return v:get() end)
+            if ok and inner ~= nil and inner ~= v then return asString(inner) end
+        end
+        if v.ToString then
+            local ok, text = pcall(function() return v:ToString() end)
+            if ok then return text end
+        end
+    end
+    return tostring(v)
+end
+
+-- 连续分组有时会包含外层包裹矿物的表面体素；必须以该体素的实际矿物材质为准。
+local function cellMaterialMatches(g,k,expectedName)
+    if not expectedName or not g.minerals then return true end
+    local index = g.materials[k]
+    if index == nil then return true end
+    if not g.rowNames then
+        local ok, rows = pcall(function() return g.minerals:GetRowNames() end)
+        if not ok or rows == nil then return true end
+        -- 立即把行名拷成 Lua 字符串，避免跨帧保存原生数组包装。
+        local names = {}
+        local okLen, count = pcall(function() return #rows end)
+        if not okLen then return true end
+        for i=1,count do names[i] = asString(rows[i]) end
+        g.rowNames = names
+    end
+    local name = g.rowNames[index + 1]
+    return name == nil or name == expectedName
 end
 
 local function index(g,p)
@@ -45,7 +97,16 @@ local function cell(g,k)
     -- 函数出参里的元素要解包；分组和坐标是属性数组，下标直接返回结构体。
     for i=1,#out do
         local v = out[i]:get()
-        g.cells[index(g,v.Position)] = v.Value <= 0 and SOLID or AIR
+        local k2 = index(g,v.Position)
+        if v.Value <= 0 then
+            g.cells[k2] = SOLID
+            if g.voxelLib and g.voxelLib.GetSingleIndex and v.Material ~= nil then
+                local ok, idx = pcall(function() return g.voxelLib:GetSingleIndex(v.Material) end)
+                if ok then g.materials[k2] = toIndex(idx) end
+            end
+        else
+            g.cells[k2] = AIR
+        end
     end
     return assert(g.cells[k], '放大镜：坐标读数缺失')
 end
@@ -158,8 +219,9 @@ local function lineOfSight(g,n,face)
     end
 end
 
-local function exposed(g,k)
+local function exposed(g,k,expectedName)
     if cell(g,k) ~= SOLID then return false end
+    if not cellMaterialMatches(g,k,expectedName) then return false end
     g.solid = true
     for face=g.face or 1,6 do
         local n = k+g.offsets[face]
@@ -278,7 +340,7 @@ local function inspectGroup(job,data,group,points,count,deadline)
         job.groupId = group.GroupId
     end
     if not job.grid then
-        job.grid = gridFor(job.ore.CurrentVoxelWorld)
+        job.grid = gridFor(job.ore.CurrentVoxelWorld, job.minerals)
         if not job.grid then job.skipped = true; return false end
     end
     local g = job.grid
@@ -298,7 +360,8 @@ local function inspectGroup(job,data,group,points,count,deadline)
         g.candidate = z*g.plane+y*g.row+x
     end
     g.deadline = deadline
-    local hit = exposed(g,g.candidate)
+    local expectedName = group.MineralIdentificationInfo.MineralName:ToString()
+    local hit = exposed(g,g.candidate,expectedName)
     if hit == nil then return false end
     local k = g.candidate
     g.candidate = nil

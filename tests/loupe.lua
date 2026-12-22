@@ -22,6 +22,13 @@ local function fixture(half)
     local world=obj({holes={},read={},batches=0})
     local data=obj({ContinuousMineralVoxelGroups={},TotalVoxelNum=(2*half+1)^3})
     local ore=obj({CurrentVoxelWorld=world,['Output Data']=data,marks={},known={},at={},now=0,times={}})
+    ore.rowNames,ore.rowIndex,ore.groupName={},{},{}
+    local function ensureRow(name)
+        if not ore.rowIndex[name] then
+            ore.rowNames[#ore.rowNames+1]=name
+            ore.rowIndex[name]=#ore.rowNames
+        end
+    end
     local lens=obj({CurrentModeIndex=0,ShowingMonocle=false,CurrentPosition=vec(7,8,9),
         CurrentIdentification={MineralName={ToString=function() return 'old' end},MineralQuality=1,bAnomalyVariant=false}})
     ore.lens,ore.events=lens,0
@@ -50,6 +57,12 @@ local function fixture(half)
         if name=='missing' then return end
         return {GemRank=(name=='stone' or name=='Empty') and 0 or 1}
     end
+    function api:GetRowNames() return ore.rowNames end
+    function api:GetSingleIndex(material)
+        assert(type(material)=='table' and material.name,'wrong material struct')
+        ensureRow(material.name)
+        return ore.rowIndex[material.name]-1
+    end
     function api:GetVoxelsValueAndMaterial(out,w,ps)
         assert(w==world and #ps<=256,'wrong world or unbounded density batch')
         w.batches=w.batches+1
@@ -63,7 +76,16 @@ local function fixture(half)
                 assert(v>=box.Min[axis] and v<box.Max[axis],'outside native bounds: '..k)
             end
             local air=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))>half or w.holes[k]
-            if k~=w.missing then out[#out+1]=param({Position=p,Value=air and 1 or -1}) end
+            if k~=w.missing then
+                local material
+                if not air then
+                    local group=ore.at[k]
+                    local name=(w.materials and w.materials[k]) or (group and ore.groupName[group]) or 'rock'
+                    ensureRow(name)
+                    material={name=name}
+                end
+                out[#out+1]=param({Position=p,Value=air and 1 or -1,Material=material})
+            end
         end
     end
     function api:IsVoxelInIdentifiedContinuousMineralGroup(d,p)
@@ -87,6 +109,8 @@ local function fixture(half)
             group.VoxelPositions[i]=struct('CoreUObject.IntVector',p)
             self.at[key(p)]=group
         end
+        self.groupName[group]=name
+        ensureRow(name)
         groups[#groups+1]=struct('Voxel.MineralContinuousVoxelGroup',group)
         return group.GroupId
     end
@@ -329,6 +353,14 @@ check('missing counter data cannot count as an inspected ore',function()
     d.TotalVoxelNum=0
     assert(o:run().skipped,'empty data reported as inspected')
 end)
+check('a wrapped inner group cannot be identified through another mineral on the surface',function()
+    local o,w=fixture(4)
+    o:gem('blue',vec(4,0,0))
+    w.materials={[key(vec(4,0,0))]='red'}
+    local job=o:run()
+    assert(job.identified==0 and #o.marks==0 and o.events==0,'identified inner mineral through outer surface mineral')
+end)
+
 check('zero-result scans separate filtering, known groups, invalid density, cover and obstructed view',function()
     for _,reason in ipairs({'空坐标','空材质','已鉴定','坐标越界','非实心','无邻接空气','封闭空气','视线遮挡'}) do
         local o,w,d=fixture(7)

@@ -9,7 +9,7 @@ local MATH_PATH = '/Script/Engine.Default__KismetMathLibrary'
 
 local DETAILS_PROP = 'Details_16_08FF735E42DE547762A391ADC75E158A'
 local WHETSTONE_DURABILITY_PER_SEC = -0.4 -- 来自 BP_Tool_Whetstone 原版蓝图 ModifyDurability(DeltaSeconds * -0.4)
-local BATCH = 16
+local BATCH = 24
 
 local propsRegistered = false
 local hasFaceIdxProp = false
@@ -294,8 +294,7 @@ local function buildPlan(world, owner, details, oreData)
     local center, half = Surface.bounds(world)
     if not center or not half then return nil end
     local minHalf = math.min(half.X, half.Y, half.Z)
-    local maxHalf = math.max(half.X, half.Y, half.Z)
-    if minHalf <= 0 or maxHalf <= 0 then return nil end
+    if minHalf <= 0 then return nil end
 
     local scale = world:GetActorScale3D()
     local minScale = math.min(math.abs(scale.X), math.abs(scale.Y), math.abs(scale.Z))
@@ -325,9 +324,11 @@ local function buildPlan(world, owner, details, oreData)
     end
 
     local e = {half.X, half.Y, half.Z}
-    -- 紧密匹配真实刷头半径（0.9*rWorld）并保证每侧 3~7 网格采样，兼顾覆盖率与响应速度
-    local spacing = math.max(rWorld * 0.9, maxHalf / 5.0)
-    local dedupDistSq = (rWorld * 0.65) * (rWorld * 0.65)
+    -- 面数多的宝石单个切面很小，且原版抛光按法线筛选只修同一朝向的体素；
+    -- 采样必须细到接近单个体素，否则未被射线命中的小切面会漏抛。
+    local spacing = math.max(voxelWorldSize * 0.9, rWorld * 0.35)
+    local dedup = math.max(0.01, math.min(voxelWorldSize * 0.45, rWorld * 0.25))
+    local dedupDistSq = dedup * dedup
     local planeTol = voxelWorldSize * 0.7
     local patches = {}
 
@@ -365,8 +366,8 @@ local function buildPlan(world, owner, details, oreData)
     -- 1. 六个正交方向网格采样
     for axis = 1, 3 do
         local a, b = axis % 3 + 1, (axis + 1) % 3 + 1
-        local nx = math.max(3, math.min(7, math.ceil(2 * e[a] / spacing)))
-        local ny = math.max(3, math.min(7, math.ceil(2 * e[b] / spacing)))
+        local nx = math.max(3, math.min(24, math.ceil(2 * e[a] / spacing)))
+        local ny = math.max(3, math.min(24, math.ceil(2 * e[b] / spacing)))
         local dx = 2 * e[a] / nx / minScale
         local dy = 2 * e[b] / ny / minScale
         local dist = e[axis] / minScale + 2 * voxelSize
@@ -403,7 +404,7 @@ local function buildPlan(world, owner, details, oreData)
     end
     local fullBrushVoxels = math.max(4, math.floor(math.pi * rVoxel * rVoxel * 0.75))
     local voxelNum = valid(oreData) and oreData.TotalVoxelNum or nil
-    logFn(('抛光石全抛：已采样 %d 个表面区域（真实半径 %.2f 体素 / %.2f cm）'):format(#patches, rVoxel, rWorld))
+    logFn(('抛光石全抛：已采样 %d 个表面区域（真实半径 %.2f 体素 / %.2f cm，间距 %.2f cm）'):format(#patches, rVoxel, rWorld, spacing))
     return {
         worldAddr = world:GetAddress(),
         voxelNum = voxelNum,
@@ -618,15 +619,11 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
                 local pMove = math.max(0.01, math.min(3.5, patch.move))
                 local pDt = math.max(0.001, math.min(0.14, patch.dt))
 
-                -- 跳过距离用户当前擦拭点太近且法线同向的区域，避免同一帧重复加成
+                -- 本帧原版已在同一位置产生修复时跳过，避免同帧重复加成；
+                -- 原版零修复时仍让该区域单独走一次原版 Scrub，避免误把刷头边缘尚未到下限的体素判成已完成
                 local distCur = len(sub(wPos, savedHitP))
                 local sameFace = distCur < sameFaceDist and dot(wNorm, savedHitN) > 0.85
-                if sameFace then
-                    -- 当前原版擦拭已覆盖同一位置；原版零修复说明此处已到下限，直接完成避免该区域永远滞留
-                    if origRepaired == 0 then
-                        patch.done = true
-                        plan.doneCount = plan.doneCount + 1
-                    end
+                if sameFace and origRepaired > 0 then
                     patch.dt = 0
                     patch.move = 0
                 else
