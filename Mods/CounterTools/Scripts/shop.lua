@@ -3,8 +3,9 @@ local DATA = 'Data_17_B034672D4F65A1A6CEF7DFB95097F2B0'
 local NUM = 'Num_18_9A541F8F48D46343BB1898BF747E488D'
 local MONEY = 'CurrencyType_23_92DC694D4BF0E277528954BA4CB421DA'
 local AFTER = '/Game/AGCMC/WorkPawns/ReceptionTable/BP_ReceptionTable.BP_ReceptionTable_C:AfterPurchase'
+local ROW_CLICK = '/Game/AGCMC/CharacterAndItem/Pages/WBP_CharacterPage_Inventory.WBP_CharacterPage_Inventory_C:ItemLine_ClickByGuid'
 local alwaysMax = false
-local shop, attached, save, lastError
+local shop, attached, pageHook, pageHookReady, save, lastError
 
 local function valid(o) return o and o:IsValid() end
 local function id(o) return valid(o) and o:GetAddress() or nil end
@@ -434,6 +435,17 @@ local function update(desk, player, who, saveSettings)
             end)
             attached = true
         end
+        if not pageHook then
+            local ok, err = pcall(RegisterHook, ROW_CLICK, function(selfP)
+                if shop and id(selfP:get()) == id(shop.page) then shop.userClick = true end
+            end)
+            if ok then
+                pageHook, pageHookReady = true, true
+            else
+                pageHook = false
+                print('[CounterTools] 商人购买：商品行点击挂钩失败，最大数量改回按选中变化触发（' .. tostring(err) .. '）\n')
+            end
+        end
         shop = {desk=desk, page=page, prefix=prefix, inventory=inventory, screen='main'}
     end
     local s = shop
@@ -446,21 +458,29 @@ local function update(desk, player, who, saveSettings)
         local finished = stepPaying(s)
         if not finished then return {hidden=true} end
     end
+    local clicked = s.userClick
+    s.userClick = false
     local cur = current(s)
     local keyId = cur and cur.item or nil
     local changed = s.initialized and s.currentKey ~= keyId
-    if s.currentKey ~= keyId then
+    if s.currentKey ~= keyId or clicked then
+        if s.currentKey ~= keyId then s.message = nil end
         s.currentKey = keyId
-        s.message = nil
     end
     s.draft = (cur and cur.stock and cur.stock > 0) and cur.stock or nil
     local bought = false
-    if changed and s.initialized and alwaysMax and s.screen == 'main' and not s.paying then
+    -- 玩家点行才触发；原版购买后刷新列表自动换选（且会内部调用 ItemLine_Click）不算。
+    local trigger = clicked or (changed and not pageHookReady)
+    if trigger and s.initialized and alwaysMax and s.screen == 'main' and not s.paying then
         if cur and cur.stock and cur.stock > 0 then
             bought = buy(s, cur)
         end
     end
     s.initialized = true
+    if bought then
+        local fresh = current(s)
+        s.currentKey = fresh and fresh.item or nil
+    end
     if action then handleAction(s, cur, action) end
     if s.screen == 'main' and not s.paying and (bought or action) then
         local fresh = current(s)

@@ -3,8 +3,12 @@ local Shop=require('shop')
 local DATA='Data_17_B034672D4F65A1A6CEF7DFB95097F2B0'
 local NUM='Num_18_9A541F8F48D46343BB1898BF747E488D'
 local MONEY='CurrencyType_23_92DC694D4BF0E277528954BA4CB421DA'
-local hook,inventory,namesTable,ksl
-function RegisterHook(path,fn) assert(path:match(':AfterPurchase$'));hook=fn end
+local hook,pageClickHook,inventory,namesTable,ksl
+function RegisterHook(path,fn)
+    if path:match(':AfterPurchase$') then hook=fn
+    elseif path:match(':ItemLine_ClickByGuid$') then pageClickHook=fn
+    else error('unexpected hook '..path) end
+end
 ksl={name='KSL'}
 function ksl:IsValid() return true end
 function ksl:GetAddress() return tostring(self) end
@@ -100,6 +104,7 @@ local function fixture(cfg)
         end)
     end
     function s:select(index,action)
+        if pageClickHook then pageClickHook(param(p)) end
         p:ItemLine_Click(index)
         return self:step(action)
     end
@@ -157,6 +162,30 @@ check('max checkbox buys selected item at maximum stock once and remembers toggl
     assert(quiet and quiet.screen=='main' and stop.calls==0 and stop.money.amount==100,'unchecked selection must not buy')
 end)
 
+check('buying a blueprint that shifts selection does not auto-buy the row newly selected by refresh',function()
+    local s=fixture()
+    s:step('alwaysMaxOn')
+    local nativeTry=s.desk.TryPurchase
+    function s.desk:TryPurchase()
+        nativeTry(self)
+        if self.CurrentItemData==s.b and s.b[NUM]==0 then
+            -- 原版购买图纸后移除该行，并自动选中原索引上的下一件商品。
+            s.page['Item Array']={s.a,s.c,{[NUM]=0,[DATA]=obj('Empty')}}
+            s.page:ItemLine_Click(1)
+        end
+    end
+    local paper=s:select(1)
+    assert(paper.screen=='main' and s.paid==1 and s.calls==1 and s.b[NUM]==0 and s.money.amount==96)
+    assert(s.page.ItemLineIndex_Selected==1,'refresh did not leave another row selected')
+    for _=1,5 do
+        local vm=s:step()
+        assert(vm.screen=='main' and s.calls==1 and s.paid==1 and s.c[NUM]==3 and s.money.amount==96,
+            'refresh-selected row was bought automatically')
+    end
+    local coffee=s:select(1)
+    assert(coffee.screen=='main' and s.calls==3 and s.paid==2 and s.c[NUM]==0 and s.money.amount==90,
+        'clicking the auto-selected row did not trigger max purchase')
+end)
 check('max checkbox only buys once after explicit selection and does not retry failed attempts',function()
     local s=fixture()
     s:step('alwaysMaxOn')

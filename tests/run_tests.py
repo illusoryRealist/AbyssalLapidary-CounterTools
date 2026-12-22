@@ -23,7 +23,7 @@ SUITES = [
     ("polish", 16),
     ("tools", 4),
     ("precision", 21),
-    ("shop", 9),
+    ("shop", 10),
 ]
 
 HARNESS = r"""
