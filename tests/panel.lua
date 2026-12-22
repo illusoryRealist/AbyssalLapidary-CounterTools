@@ -242,12 +242,13 @@ local function resetAll()
 end
 
 local function makeHandlers()
-    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, move = 0}, moves = {}}
+    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, chain = 0, move = 0}, moves = {}}
     h.onInspect = function() h.calls.inspect = h.calls.inspect + 1 end
     h.onToggleLight = function() h.calls.light = h.calls.light + 1 end
     h.onTogglePin = function() h.calls.pin = h.calls.pin + 1 end
     h.onToggleCoat = function() h.calls.coat = h.calls.coat + 1 end
     h.onLoupe = function() h.calls.loupe = h.calls.loupe + 1 end
+    h.onTogglePrecisionChain = function() h.calls.chain = h.calls.chain + 1 end
     h.onMove = function(pos)
         h.calls.move = h.calls.move + 1
         h.moves[#h.moves + 1] = pos
@@ -264,7 +265,8 @@ end
 
 local function workbenchVM(over)
     local vm = {polishEnabled = false, polishDesc = nil, polishWarn = false, coatOn = true, lightBusy = false,
-        showTags = true, pinInfo = true, statusText = nil, position = nil, loupeBusy = false}
+        showTags = true, pinInfo = true, statusText = nil, position = nil, loupeBusy = false,
+        precisionEnabled = false, precisionChainEnabled = false, drillEnabled = false}
     for k, v in pairs(over or {}) do vm[k] = v end
     return vm
 end
@@ -304,7 +306,7 @@ check('both toolbars keep existing controls, add handle/loupe and start below ti
     assert(benchWin and benchWin._pos.X == 24 and benchWin._pos.Y == 140, 'workbench default is not shifted down')
     assert(findButton('≡', benchWin) and findButton('放大镜', benchWin), 'workbench handle/loupe missing')
     assert(findButton('一键检测', benchWin) and findButton('关闭照色', benchWin), 'workbench tool buttons lost')
-    assert(findToggle('显示悬浮', benchWin) and findToggle('抛光石全抛', benchWin), 'workbench toggles lost')
+    assert(findToggle('显示悬浮', benchWin) and not findToggle('抛光石全抛', benchWin), 'workbench toggles lost or polish toggle still present')
     assert(counterWin ~= benchWin and findButton('≡', counterWin) ~= findButton('≡', benchWin), 'panels share widgets')
 end)
 
@@ -584,7 +586,7 @@ local function reloadToolbar(update, vm)
         assert(near(win._pos.X,580*vm.position.x) and near(win._pos.Y,560*vm.position.y),'lost saved location')
         assert(findToggle('显示悬浮',win).IsOn==vm.showTags)
         assert(findToggle('显示照色',win).IsOn==vm.coatOn)
-        if vm.polishEnabled then assert(findToggle('抛光石全抛',win).IsOn) end
+        assert(not findToggle('抛光石全抛',win),'polish toggle should be removed')
         update(ctx,player,vm,h)
         assert(#viewportWidgets==1 and viewportWidgets[1]==win,'duplicate window')
         click(findButton('放大镜',win))
@@ -651,18 +653,37 @@ check('precision is a separate workbench toggle and stays wired after a load',fu
     local h,player,ctx=makeHandlers(),obj(),obj()
     local calls,enabled=0,nil
     h.onTogglePrecision=function(on) calls=calls+1;enabled=on end
-    local vm=workbenchVM({precisionEnabled=true,polishEnabled=false})
+    local vm=workbenchVM({precisionEnabled=true})
     panel.updateCounter(ctx,player,counterVM(),h)
     assert(not findToggle('精密小凿自动停止',viewportWidgets[1]))
     panel.updateWorkbench(ctx,player,vm,h)
     local old=viewportWidgets[2]
     local sw=findToggle('精密小凿自动停止',old)
-    assert(sw and sw.IsOn and not findToggle('抛光石全抛',old).IsOn,'missing precision toggle')
+    assert(sw and sw.IsOn and not findToggle('抛光石全抛',old),'missing precision toggle or polish toggle still present')
     sw.IsOn=false;panel.pollInputs();vm.precisionEnabled=false
     assert(calls==1 and enabled==false and h.calls.move==0)
     old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
     panel.updateWorkbench(ctx,player,vm,h)
     local fresh=findToggle('精密小凿自动停止',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
+end)
+check('same-ore chain is a separate workbench toggle and stays wired after reload',function()
+    resetAll()
+    local h,player,ctx=makeHandlers(),obj(),obj()
+    local calls,enabled=0,nil
+    h.onTogglePrecisionChain=function(on) calls=calls+1;enabled=on end
+    local vm=workbenchVM({precisionChainEnabled=true})
+    panel.updateCounter(ctx,player,counterVM(),h)
+    assert(not findToggle('同矿续凿',viewportWidgets[1]))
+    panel.updateWorkbench(ctx,player,vm,h)
+    local old=viewportWidgets[2]
+    local sw=findToggle('同矿续凿',old)
+    assert(sw and sw.IsOn,'missing same-ore chain toggle')
+    sw.IsOn=false;panel.pollInputs();vm.precisionChainEnabled=false
+    assert(calls==1 and enabled==false,'chain toggle handler not wired')
+    old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
+    panel.updateWorkbench(ctx,player,vm,h)
+    local fresh=findToggle('同矿续凿',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
 end)
 check('single drill stays independent on the workbench after reload',function()
@@ -713,11 +734,15 @@ check('workbench uses two compact rows and shares one status line', function()
     local root = win.NamedSlot._content
     local actionRow, toolsRow = root._children[1], root._children[2]
     assert(#actionRow._children == 5, 'first workbench row should have handle, three actions and tag toggle')
-    assert(#toolsRow._children == 4, 'second workbench row should have three tool toggles and coat toggle')
+    assert(#toolsRow._children == 4, 'second workbench row should have precision, chain, drill and coat toggles')
     assert(findToggle('显示悬浮', win):GetParent() == actionRow, 'tag toggle moved to wrong row')
-    for _, label in ipairs({'精密小凿自动停止', '手钻精密操作', '抛光石全抛', '显示照色'}) do
+    assert(findToggle('同矿续凿', win):GetParent() == toolsRow, 'chain toggle moved to wrong row')
+    assert(findToggle('同矿续凿', win):GetParent() == findToggle('精密小凿自动停止', win):GetParent(),
+        'precision chisel toggles should share a row')
+    for _, label in ipairs({'精密小凿自动停止', '同矿续凿', '手钻精密操作', '显示照色'}) do
         assert(findToggle(label, win):GetParent() == toolsRow, label .. ' moved to wrong row')
     end
+    assert(not findToggle('抛光石全抛', win), 'polish toggle should be removed')
     for _, label in ipairs({'≡', '一键检测', '表面照色', '放大镜'}) do
         local b = findButton(label, win)
         assert(b and b:GetParent():GetParent() == actionRow, label .. ' moved to wrong row')

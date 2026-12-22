@@ -470,7 +470,7 @@ local function destroyToolbar(ui)
         end
     end
     for key, rec in pairs(tglCallbacks) do
-        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.tglRec or rec == ui.precisionRec or rec == ui.drillRec then
+        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.precisionRec or rec == ui.chainRec or rec == ui.drillRec then
             tglCallbacks[key] = nil
         end
     end
@@ -896,14 +896,14 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
 
     local polishBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() polishBar:SetVisibility(VIS_SELF_INVIS) end)
-    local tglPolish, tglRec = makeToggle(ctx, player, '抛光石全抛', vm.polishEnabled, handlers.onTogglePolish)
     local tglDrill, drillRec = makeToggle(ctx, player, '手钻精密操作', vm.drillEnabled, handlers.onToggleDrill)
     local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿自动停止', vm.precisionEnabled, handlers.onTogglePrecision)
+    local tglChain, chainRec = makeToggle(ctx, player, '同矿续凿', vm.precisionChainEnabled, handlers.onTogglePrecisionChain)
     local tglCoat, coatRec = makeToggle(ctx, player, '显示照色', true, handlers.onToggleCoat)
     pcall(function() tglCoat:SetVisibility(VIS_COLLAPSED) end)
     addHChild(polishBar, tglPrecision, 0, 6, 2)
+    addHChild(polishBar, tglChain, 0, 6, 2)
     addHChild(polishBar, tglDrill, 0, 6, 2)
-    addHChild(polishBar, tglPolish, 0, 6, 2)
     addHChild(polishBar, tglCoat, 0, 0, 2)
     addVChild(root, polishBar, 0, 0)
 
@@ -924,10 +924,10 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         btnLoupe = btnLoupe,
         tglPin = tglPin,
         tglPinRec = tglPinRec,
+        tglChain = tglChain,
+        chainRec = chainRec,
         tglCoat = tglCoat,
         coatRec = coatRec,
-        tglPolish = tglPolish,
-        tglRec = tglRec,
         tglPrecision = tglPrecision,
         precisionRec = precisionRec,
         tglDrill = tglDrill,
@@ -1008,11 +1008,11 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         ui.precisionRec.lastOn = vm.precisionEnabled
         ui.tglPrecision:SetIsOn(vm.precisionEnabled, false, false)
     end
-    local on = vm.polishEnabled and true or false
-    if ui.tglRec and ui.tglRec.lastOn ~= on then
-        ui.tglRec.lastOn = on
-        pcall(function() ui.tglPolish:SetIsOn(on, false, false) end)
+    if vm.precisionChainEnabled ~= nil and ui.chainRec.lastOn ~= vm.precisionChainEnabled then
+        ui.chainRec.lastOn = vm.precisionChainEnabled
+        ui.tglChain:SetIsOn(vm.precisionChainEnabled, false, false)
     end
+    local on = vm.polishEnabled and true or false
     -- 说明与临时消息共用一行，避免额外长文字把工作台面板撑宽。
     local displayText, tone = vm.statusText, vm.statusTone
     if displayText == nil and vm.polishEnabled ~= nil then

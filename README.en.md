@@ -2,18 +2,19 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.5.0**.
+Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.6.0**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
 ## Features
 
-- **Draggable toolbars** at the counter and workbench, with independent saved positions and a compact two-row workbench layout; toggles cover floating readings, surface color, whetstone polish-all, precision chisel auto-stop, and hand drill precision mode. Positions and toggles persist in `settings.lua`.
+- **Draggable toolbars** at the counter and workbench, with independent saved positions and a compact two-row workbench layout; toggles cover floating readings, surface color, precision chisel auto-stop, same-ore chaining, and hand drill precision mode. Positions and toggles persist in `settings.lua`.
 - **One-click detection**: reads relic, corruption, and activation results for every displayed ore (including the one being inspected) or the current workbench ore. Owned detectors are detected automatically: only owned channels run, and buttons are disabled with a hint when the matching tool is missing; the completion message lists the channels used.
 - **Surface coloring**: shows outer-surface colors with in-game codex names, without x-ray vision; the button changes to "Cancel Coloring" while sampling. Cached across purchases and storage. Counter and workbench visibility are saved independently.
 - **Post-cut readout marker**: after an ore is cut, previous detection results are marked "before-cut readout, re-detect to refresh" and the mark clears after detection runs again.
-- **Whetstone polish-all**: after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
+- **Whetstone polish-all**: enabled on the workbench by default; after the first real repair with a vanilla whetstone, polishes the remaining repairable faces under vanilla rules, keeping the ~8% per-face damage floor and per-face durability cost. Sandpaper is unchanged.
 - **Precision chisel auto-stop**: on the workbench (enabled by default), holding the precision chisel locks the selected voxel so repeated strikes stay on that cell. Each strike keeps vanilla damage, timing, and durability; the lock stops automatically when the cell is chiseled through or the mouse button is released. Ordinary chisels, drills, and whetstones are unaffected.
+- **Same-ore chaining**: off by default and requires Precision chisel auto-stop; after a selection is chiseled through, it checks the next selection and continues when it is the same ore type, pauses on a different or unconfirmed ore and resumes when returning to the same ore, and ends on mouse release.
 - **Hand drill precision mode**: when enabled on the workbench, holding the hand drill performs only one strike per press, stops automatically after the hit, and allows another strike after releasing the mouse button. Other tools are unaffected.
 - **Merchant purchase toolbar**: appears when the tea merchant or hardware store item window is open. The draggable toolbar offers a "Max Quantity" toggle and a "Buy All" button. With Max Quantity enabled, selecting an item buys its full stock once; Buy All first shows the total cost and, after confirmation, buys every in-stock item at maximum quantity, stopping if the balance is insufficient or stock changes. The counter toolbar returns when the shop window closes. The toolbar position and Max Quantity setting are saved.
 - **Shared status line**: the bottom line of the toolbar shows status messages, polish progress, and missing-tool hints, color-coded for normal, complete, and warning states.
@@ -23,8 +24,8 @@ Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.5.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.5.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.5.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.6.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.6.0.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -46,7 +47,8 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - Surface coloring is an outer-surface approximation and may miss tiny bevels or deep recesses.
 - The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
 - Polish-all keeps the vanilla ~8% damage floor and does not repair gems to 0%.
-- Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop and hand drill precision mode depend on internal interfaces for Build 27375866 and may need updating after a game patch.
+- Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop, same-ore chaining, and hand drill precision mode depend on internal interfaces for Build 27375866 and may need updating after a game patch.
+- Same-ore chaining pauses instead of striking when the next selection's ore type cannot be confirmed.
 - The merchant purchase toolbar supports the tea merchant and hardware store only.
 - Check `GCMC\Binaries\Win64\ue4ss\UE4SS.log` for lines tagged `[CounterTools]`.
 

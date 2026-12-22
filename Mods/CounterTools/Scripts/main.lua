@@ -15,7 +15,7 @@ local session = nil
 local showCounterTags = true
 local showBenchTags = true
 local counterCoatVisible, benchCoatVisible = true, true
-local precisionEnabled, drillEnabled = true, false
+local precisionEnabled, precisionChainEnabled, drillEnabled = true, false, false
 local counterPosition, benchPosition, shopPosition
 local shopActive = false
 local lastBenchCount, benchBusyUntil = nil, 0
@@ -97,8 +97,8 @@ local function loadSettings()
             end
             if cfg.counterCoatVisible ~= nil then counterCoatVisible = cfg.counterCoatVisible end
             if cfg.benchCoatVisible ~= nil then benchCoatVisible = cfg.benchCoatVisible end
-            Polish.setEnabled(cfg.polishEnabled == true)
             drillEnabled = cfg.drillEnabled == true
+            precisionChainEnabled = cfg.precisionChainEnabled == true
             if cfg.precisionEnabled ~= nil then precisionEnabled = cfg.precisionEnabled end
             counterPosition, benchPosition, shopPosition = cfg.counterPosition, cfg.benchPosition, cfg.shopPosition
         end
@@ -114,9 +114,9 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings())
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings())
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -1055,13 +1055,6 @@ local function onToggleBenchTags(isOn)
     guarded(updateFloatingTags)
 end
 
-local function onTogglePolish(isOn)
-    Polish.setEnabled(isOn)
-    saveSettings()
-    log('抛光石全抛：' .. (Polish.isEnabled() and '已启用（保留 8% 下限）' or '已关闭（原版单面）'))
-    if refreshUI then guarded(refreshUI) end
-end
-
 local function onToggleCoat(isOn)
     if benchRow and activeMode == 'workbench' then
         benchCoatVisible = isOn
@@ -1170,6 +1163,7 @@ local function buildWorkbenchViewModel(ore, coatOn)
         loupeBusy = loupe ~= nil,
         polishEnabled = polishEnabled,
         precisionEnabled = precisionEnabled,
+        precisionChainEnabled = precisionChainEnabled,
         drillEnabled = drillEnabled,
         polishDesc = polishDesc,
         polishWarn = polishWarn,
@@ -1184,7 +1178,7 @@ end
 
 local function bindTools()
     local bench = activeMode == 'workbench'
-    guarded(Precision.bind, activeStation, activePlayer, bench and precisionEnabled, bench and drillEnabled)
+    guarded(Precision.bind, activeStation, activePlayer, bench and precisionEnabled, bench and drillEnabled, bench and precisionChainEnabled)
 end
 
 local workbenchHandlers = {
@@ -1193,9 +1187,13 @@ local workbenchHandlers = {
     onInspect = function() wantBenchInspect = true end,
     onToggleLight = function() wantBenchLight = true end,
     onTogglePin = onToggleBenchTags,
-    onTogglePolish = onTogglePolish,
     onTogglePrecision = function(isOn)
         precisionEnabled = isOn
+        saveSettings()
+        bindTools()
+    end,
+    onTogglePrecisionChain = function(isOn)
+        precisionChainEnabled = isOn
         saveSettings()
         bindTools()
     end,
@@ -1214,7 +1212,7 @@ refreshUI = function()
     local mode, station, player = detectStation()
     local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
     activeStation, activePlayer = station, player
-    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled) end
+    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled) end
     if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
         refreshTools()
     end
@@ -1288,6 +1286,7 @@ refreshUI = function()
 end
 
 loadSettings()
+Polish.setEnabled(true)
 Polish.setLogger(log)
 Panel.setLogger(log)
 

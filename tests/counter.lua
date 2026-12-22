@@ -298,6 +298,7 @@ local workbench = obj({
 local mockHandling=obj({state=3})
 function mockHandling:GetState() return self.state end
 function mockHandling:GetHeldTool() return self.tool end
+function mockHandling:HandleUsePressed() self.presses=(self.presses or 0)+1;self.state=4 end
 function workbench:GetComponentByClass(cls)
     assert(cls._path=='/Script/GCMC.ToolHandlingComponent')
     return mockHandling
@@ -492,13 +493,8 @@ local tSeated = check('compact toolbar auto-shows only when seated at Counter or
     currentPawn = workbench
     refresh()
     assert(#viewportWidgets == 2 and viewportWidgets[2]._vis == 0, 'workbench bar not visible')
-    local tglPol = findToggle('抛光石全抛')
-    assert(tglPol and not tglPol.IsOn and not Polish.isEnabled())
-    assert(tglPol.Button_Hit.IsFocusable == false, 'polish toggle must disable keyboard focus')
-    tglPol:click(); refresh()
-    assert(Polish.isEnabled())
-    tglPol:click(); refresh()
-    assert(not Polish.isEnabled())
+    assert(not findToggle('抛光石全抛'), 'polish toggle should be removed')
+    assert(Polish.isEnabled(), 'polish should be enabled by default')
 
     currentPawn = desk
     refresh()
@@ -850,7 +846,7 @@ local tTaken=check('workbench restores only the selected ore without detection o
     assert(w2.mesh and w2.mesh.tint==1 and not w2.mesh.destroyed,'wrong shell on B')
     local toggle=findToggle('显示照色',viewportWidgets[2])
     assert(toggle and toggle.IsOn)
-    toggle:click();refresh(); assert(w2.mesh.destroyed and not Polish.isEnabled())
+    toggle:click();refresh(); assert(w2.mesh.destroyed and Polish.isEnabled())
     toggle:click();refresh(); assert(not w2.mesh.destroyed and w2.mesh.tint==1)
     deposit(b); local w3=take(a,720)
     assert(w2.mesh.destroyed and w3.mesh and w3.mesh.tint==0,'second withdrawal lost A')
@@ -961,10 +957,10 @@ local tToggle=check('workbench control can hide and restore a cached surface ind
     draw(true)
     local tgl=findToggle('显示照色')
     assert(tgl and tgl.IsOn and tgl._vis~=1,'missing workbench light toggle')
-    tgl:click(); panel.pollInputs(); assert(chosen==false and not Polish.isEnabled())
+    tgl:click(); panel.pollInputs(); assert(chosen==false and Polish.isEnabled())
     draw(nil); assert(tgl._vis==1)
     draw(false); assert(not tgl.IsOn and tgl._vis~=1)
-    tgl:click(); panel.pollInputs(); assert(chosen==true and not Polish.isEnabled())
+    tgl:click(); panel.pollInputs(); assert(chosen==true and Polish.isEnabled())
 end)
 local tBenchTools=check('workbench panel supports independent detection, surface coloring, hide/show and re-light after cut',function()
     local panel=require('panel')
@@ -1424,9 +1420,7 @@ assert(check('workbench shares one status line between hints, messages and polis
     workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
     currentPawn=workbench;refresh()
     local win=viewportWidgets[1]
-    local polish=findToggle('抛光石全抛',win)
-    local was=polish and polish.IsOn
-    if polish and not polish.IsOn then polish:click();refresh() end
+    assert(not findToggle('抛光石全抛',win),'polish toggle should be removed')
     assert(hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint was obscured by polish line')
     own({relic=true,corruption=true,activation=true,light=true});t=t+2;refresh()
     assert(not hasText(win,'未拥有检测工具') and hasText(win,'全抛'),'polish description missing after hint cleared')
@@ -1434,11 +1428,6 @@ assert(check('workbench shares one status line between hints, messages and polis
     assert(hasText(win,'检测：'),'detect message missing')
     t=t+9;refresh()
     assert(hasText(win,'全抛'),'polish description did not return after message expired')
-    if was then
-        findToggle('抛光石全抛',win):click();refresh()
-        assert(hasText(win,'原版单面'),'disabled polish description missing')
-        findToggle('抛光石全抛',win):click();refresh()
-    end
     currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;desk.GuestOnTable=false;refresh()
 end))
 local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
@@ -1531,15 +1520,16 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     local coat=counterToggle()
     if coat.IsOn then coat:click();refresh() end
     currentPawn=workbench;workbench.CurrentVoxelWorldCtl=nil;refresh()
-    local polish=findToggle('抛光石全抛')
-    if not polish.IsOn then polish:click();refresh() end
+    assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on without a toggle')
     local precision=findToggle('精密小凿自动停止')
+    local chain=findToggle('同矿续凿');assert(chain and not chain.IsOn,'same-ore chain should default off')
     local drill=findToggle('手钻精密操作');assert(drill and not drill.IsOn,'single drill should default off')
+    chain:click();refresh()
     drill:click();refresh()
     assert(precision and precision.IsOn,'precision should initially be on')
     precision:click();refresh()
     local saved=loadfile('memory/settings.lua')()
-    assert(saved.precisionEnabled==false and saved.counterCoatVisible==false and saved.polishEnabled==true,'missing precision, counter coat or polish preference')
+    assert(saved.precisionEnabled==false and saved.precisionChainEnabled==true and saved.counterCoatVisible==false and saved.polishEnabled==true,'missing precision, chain, counter coat or polish preference')
     assert(saved.benchCoatVisible and not saved.showBenchTags and saved.showCounterTags)
     local before=samples
     restart();local nextOre=ore(false,360,false);offer(nextOre)
@@ -1549,16 +1539,18 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     counterToggle():click();refresh()
     assert(nextOre.CurrentVoxelWorld.mesh:IsVisible())
     currentPawn=workbench;refresh()
-    polish=findToggle('抛光石全抛')
-    assert(Polish.isEnabled() and polish.IsOn,'polish did not restore')
+    assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on after restart')
     drill=findToggle('手钻精密操作');assert(drill.IsOn,'single drill did not restore')
     drill:click();refresh()
+    chain=findToggle('同矿续凿');assert(chain.IsOn,'same-ore chain did not restore')
+    chain:click();refresh()
     precision=findToggle('精密小凿自动停止');assert(not precision.IsOn,'disabled precision was lost')
     precision:click();refresh()
-    polish:click();refresh();restart();refresh()
+    restart();refresh()
     assert(not findToggle('手钻精密操作').IsOn,'single drill did not stay off')
+    assert(not findToggle('同矿续凿').IsOn,'disabled same-ore chain was lost')
     assert(findToggle('精密小凿自动停止').IsOn,'enabled precision was lost')
-    assert(not Polish.isEnabled() and not findToggle('抛光石全抛').IsOn,'disabled polish was lost')
+    assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on after restart')
     assert(loadfile('memory/settings.lua')().counterCoatVisible==true)
 end)
 local tAccess=check('each detector runs only when owned; reports only that channel even after purchase',function()
@@ -1649,6 +1641,56 @@ local tPrecision=check('workbench tick releases a precision stop on toggle off, 
     end
     api.GetVoxelsValueAndMaterial=get
 end)
+assert(check('workbench chain toggle continues same ore and stops on a different ore',function()
+    newPanels();currentPawn=walking;desk.GuestOnTable=false;refresh()
+    local h=mockHandling
+    local o=gemstone();local w=o.CurrentVoxelWorld
+    o.AsGood=false;workbench.CurrentVoxelWorldCtl=o
+    currentPawn=workbench;refresh()
+    local chain=findToggle('同矿续凿');assert(chain and not chain.IsOn)
+    chain:click();refresh()
+    local target=obj({CT_TargetX=0,CT_TargetY=0,CT_TargetZ=0,CT_TargetBusy=0,ticking=true})
+    function target:HasPrecisionTarget() return true end
+    function target:IsComponentTickEnabled() return self.ticking end
+    function target:SetComponentTickEnabled(on) self.ticking=on end
+    function w:IsCreated() return true end
+    PropertyTypes={IntProperty='int',ByteProperty='byte'}
+    function RegisterCustomProperty() end
+    h.tool=obj({PrecisionTarget=target,GetFullName=function() return 'BP_Tool_Chisel_Precision_C /Game/Test' end})
+    function h:SetUseBlocked(reason,on) assert(reason=='CounterToolsPrecision');self.stop=on;if on then self.state=3 end end
+    function player:IsInputKeyDown(key) assert(key.KeyName=='LeftMouseButton');return self.down end
+    local values={['0,0,0']=-1}
+    local colors={['0,0,0']={R=0.1,G=0.2,B=0.3,A=0.4},['2,0,0']={R=0.9,G=0.2,B=0.3,A=0.4}}
+    local oldGet,oldColor=api.GetVoxelsValueAndMaterial,api.GetColor
+    function api:GetVoxelsValueAndMaterial(out,world,ps)
+        assert(world==w and #ps==1);local p=ps[1]
+        local k=('%d,%d,%d'):format(p.X,p.Y,p.Z)
+        out[1]=param({Position=p,Value=values[k] or -0.5,Material={color=colors[k] or colors['0,0,0']}})
+    end
+    function api:GetColor(material) return material.color end
+    local function use(pressed)
+        local hook=assert(hooks['/Script/GCMC.ToolHandlingComponent:'..(pressed and 'HandleUsePressed' or 'HandleUseReleased')])
+        hook.pre(param(h));if hook.post then hook.post(param(h)) end
+    end
+    player.down=true;h.state=4;h.stop=false;use(true)
+    frame();assert(not h.stop and not target.ticking,'did not lock initial region')
+    values['0,0,0']=1;frame()
+    assert(not h.stop and target.ticking,'chain stopped or failed to re-aim at break')
+    target.CT_TargetX=1;values['1,0,0']=-0.5;frame()
+    assert(not h.stop and not target.ticking and target.CT_TargetX==1,'same ore did not continue')
+    values['1,0,0']=1;frame()
+    assert(not h.stop and target.ticking,'second break did not wait for next region')
+    target.CT_TargetX=2;values['2,0,0']=-0.5;frame()
+    assert(h.stop and h.state==3,'different ore did not stop')
+    target.CT_TargetX=3;values['3,0,0']=-0.5;frame()
+    assert(not h.stop and h.state==4 and not target.ticking and target.CT_TargetX==3,'same ore did not resume while held')
+    values['3,0,0']=1;frame()
+    assert(not h.stop and target.ticking,'resumed ore did not continue chaining')
+    player.down=false;use(false);frame()
+    assert(not h.stop and target.ticking,'resumed ore did not clear on release')
+    api.GetVoxelsValueAndMaterial,api.GetColor=oldGet,oldColor
+    chain:click();refresh()
+end))
 assert(check('workbench drill alone rearms on quick release and permits continuous use after toggle off',function()
     newPanels();currentPawn=workbench;refresh()
     local h=mockHandling

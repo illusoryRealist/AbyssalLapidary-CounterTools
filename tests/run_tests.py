@@ -15,14 +15,14 @@ import sys
 from pathlib import Path
 
 SUITES = [
-    ("panel", 19),
-    ("counter", 49),
+    ("panel", 20),
+    ("counter", 50),
     ("loupe", 24),
     ("display", 20),
     ("geometry", 3),
     ("polish", 16),
     ("tools", 4),
-    ("precision", 10),
+    ("precision", 21),
     ("shop", 9),
 ]
 
