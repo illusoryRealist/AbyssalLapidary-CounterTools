@@ -2,7 +2,7 @@
 
 《地渊珠宝匠》（Abyssal Lapidary）的 UE4SS Lua 便利 Mod。把柜台与工作台上重复的检测、照色、抛光石、放大镜和精密小凿操作收进一个可拖动工具栏。只减少操作次数，不改变原版数值、产出与鉴定时长。
 
-当前版本 **v1.6.3**，适配游戏 **v1.0.7**（Steam Windows，UE 5.7）。
+当前版本 **v1.6.4**，适配游戏 **v1.0.7**（Steam Windows，UE 5.7）。
 
 > **制作与发布说明**：本 Mod 由 AI 制作，并由 AI 发布。
 
@@ -27,8 +27,8 @@
 
 | 文件 | 适用情况 |
 |---|---|
-| `CounterTools-v1.6.3-OneClick.zip` | 推荐。自带 UE4SS 实验构建，双击 `Install.cmd` 即可 |
-| `CounterTools-v1.6.3.zip` | 已安装 UE4SS 的玩家，只含 Mod 脚本 |
+| `CounterTools-v1.6.4-OneClick.zip` | 推荐。自带 UE4SS 实验构建，双击 `Install.cmd` 即可 |
+| `CounterTools-v1.6.4.zip` | 已安装 UE4SS 的玩家，只含 Mod 脚本 |
 
 ### 一键包
 
@@ -72,7 +72,7 @@
 
 ```text
 Mods/CounterTools/          Mod 本体（enabled.txt 与 Scripts/*.lua）
-tests/                      离线回归测试（9 个套件，170 项）
+tests/                      离线回归测试（9 个套件，172 项）
 tests/run_tests.py          测试运行器
 tools/                      安装/卸载脚本与发布打包脚本
 使用说明.txt                 压缩包内附的简明说明

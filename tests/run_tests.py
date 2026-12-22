@@ -17,7 +17,7 @@ from pathlib import Path
 SUITES = [
     ("panel", 20),
     ("counter", 50),
-    ("loupe", 25),
+    ("loupe", 27),
     ("display", 20),
     ("geometry", 3),
     ("polish", 17),

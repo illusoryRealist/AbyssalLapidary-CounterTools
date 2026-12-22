@@ -23,6 +23,9 @@ local function fixture(half)
     local data=obj({ContinuousMineralVoxelGroups={},TotalVoxelNum=(2*half+1)^3})
     local ore=obj({CurrentVoxelWorld=world,['Output Data']=data,marks={},known={},at={},now=0,times={}})
     ore.rowNames,ore.rowIndex,ore.groupName={},{},{}
+    ore.colors={red={R=1,G=0,B=0,A=1},blue={R=0,G=0,B=1,A=1},green={R=0,G=1,B=0,A=1},
+        stone={R=0.5,G=0.5,B=0.5,A=1},rock={R=0.3,G=0.3,B=0.3,A=1},anomaly={R=1,G=0,B=1,A=1}}
+    local function rowColor(name) return ore.colors[name] or {R=0.6,G=0.4,B=0.2,A=1} end
     local function ensureRow(name)
         if not ore.rowIndex[name] then
             ore.rowNames[#ore.rowNames+1]=name
@@ -55,13 +58,18 @@ local function fixture(half)
     function api:GetBounds(w) assert(world==w);return {Min=w.CustomWorldBounds.Min} end
     function api:FindRow(name)
         if name=='missing' then return end
-        return {GemRank=(name=='stone' or name=='Empty') and 0 or 1}
+        return {GemRank=(name=='stone' or name=='Empty') and 0 or 1,Color=rowColor(name)}
     end
     function api:GetRowNames() return ore.rowNames end
     function api:GetSingleIndex(material)
         assert(type(material)=='table' and material.name,'wrong material struct')
+        if ore.indexBroken then return nil end
         ensureRow(material.name)
         return ore.rowIndex[material.name]-1
+    end
+    function api:GetColor(material)
+        assert(type(material)=='table' and material.name,'wrong material struct')
+        return rowColor(material.name)
     end
     function api:GetVoxelsValueAndMaterial(out,w,ps)
         assert(w==world and #ps<=256,'wrong world or unbounded density batch')
@@ -359,6 +367,22 @@ check('a wrapped inner group cannot be identified through another mineral on the
     w.materials={[key(vec(4,0,0))]='red'}
     local job=o:run()
     assert(job.identified==0 and #o.marks==0 and o.events==0,'identified inner mineral through outer surface mineral')
+end)
+check('color check blocks wrapped mineral when the material index is unavailable',function()
+    local o,w=fixture(4)
+    o:gem('blue',vec(4,0,0))
+    w.materials={[key(vec(4,0,0))]='red'}
+    o.indexBroken=true
+    local job=o:run()
+    assert(job.identified==0 and #o.marks==0 and o.events==0,'color fallback identified inner mineral')
+end)
+check('color check keeps exposed gems identifiable when the material index is unavailable',function()
+    local o,w=fixture(4)
+    o:gem('blue',vec(4,0,0))
+    o:gem('red',vec(-4,0,0))
+    o.indexBroken=true
+    local job=o:run()
+    assert(job.identified==2 and #o.marks==2 and o.events==2,'color fallback blocked exposed gems')
 end)
 
 check('zero-result scans separate filtering, known groups, invalid density, cover and obstructed view',function()

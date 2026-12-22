@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.3**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.4**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -24,8 +24,8 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.3**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.6.3-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.6.3.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.6.4-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.6.4.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 

@@ -1,5 +1,6 @@
 local M = {frameBudget=0.003}
 local SCAN_STEPS = 256
+local loggedColor
 
 local function valid(o) return o and o:IsValid() end
 
@@ -16,7 +17,7 @@ local function gridFor(world, minerals)
         world=world, tools=StaticFindObject('/Script/Voxel.Default__VoxelDataTools'),
         minerals=minerals, voxelLib=StaticFindObject('/Script/Voxel.Default__VoxelBlueprintLibrary'),
         x=a.X-1, y=a.Y-1, z=a.Z-1, w=w, h=h, d=d, row=row, plane=plane,
-        offsets={1,-1,row,-row,plane,-plane}, cells={}, materials={},
+        offsets={1,-1,row,-row,plane,-plane}, cells={}, materials={}, colors={},
     }
 end
 
@@ -36,39 +37,99 @@ local function toIndex(v)
     return tonumber(tostring(v))
 end
 
+local function packedColor(c)
+    if not c then return nil end
+    local r,g,b,a = c.R,c.G,c.B,c.A
+    if type(r) ~= 'number' or type(g) ~= 'number' or type(b) ~= 'number' or type(a) ~= 'number' then return nil end
+    local function channel(v)
+        v = math.max(0,math.min(1,v))
+        return math.floor(v*255+0.5)
+    end
+    return ((channel(r)*256+channel(g))*256+channel(b))*256+channel(a)
+end
+
+local function colorChannel(key,index)
+    return (key >> (index*8)) & 255
+end
+
+local function closeChannel(a,b)
+    if math.abs(a-b) <= 4 then return true end
+    local x,y = a/255, b/255
+    local function toSrgb(v)
+        return v <= 0.0031308 and v*12.92 or 1.055*v^(1/2.4)-0.055
+    end
+    local function toLinear(v)
+        return v <= 0.04045 and v/12.92 or ((v+0.055)/1.055)^2.4
+    end
+    return math.abs(toSrgb(x)-y) <= 0.02 or math.abs(toLinear(x)-y) <= 0.02
+end
+
+local function nearColor(a,b)
+    for i=0,3 do
+        if not closeChannel(colorChannel(a,i),colorChannel(b,i)) then return false end
+    end
+    return true
+end
+
+local function materialColor(lib,material)
+    if not lib or not lib.GetColor or material == nil then return nil end
+    local ok, c = pcall(function() return lib:GetColor(material) end)
+    return ok and packedColor(c) or nil
+end
+
 local function asString(v)
     if type(v) == 'string' then return v end
     if v == nil then return nil end
     if type(v) == 'table' or type(v) == 'userdata' then
+        local ok, text = pcall(function() return v:ToString() end)
+        if ok and type(text) == 'string' then return text end
         if v.get then
-            local ok, inner = pcall(function() return v:get() end)
-            if ok and inner ~= nil and inner ~= v then return asString(inner) end
-        end
-        if v.ToString then
-            local ok, text = pcall(function() return v:ToString() end)
-            if ok then return text end
+            local okGet, inner = pcall(function() return v:get() end)
+            if okGet and inner ~= nil and inner ~= v then return asString(inner) end
         end
     end
     return tostring(v)
+end
+
+local function expectedColor(g,expectedName)
+    g.expectedColors = g.expectedColors or {}
+    local cached = g.expectedColors[expectedName]
+    if cached ~= nil then return cached or nil end
+    local ok, key = pcall(function()
+        local row = g.minerals:FindRow(expectedName)
+        return row and packedColor(row.Color)
+    end)
+    if not ok then key = nil end
+    g.expectedColors[expectedName] = key or false
+    return key or nil
 end
 
 -- 连续分组有时会包含外层包裹矿物的表面体素；必须以该体素的实际矿物材质为准。
 local function cellMaterialMatches(g,k,expectedName)
     if not expectedName or not g.minerals then return true end
     local index = g.materials[k]
-    if index == nil then return true end
-    if not g.rowNames then
-        local ok, rows = pcall(function() return g.minerals:GetRowNames() end)
-        if not ok or rows == nil then return true end
-        -- 立即把行名拷成 Lua 字符串，避免跨帧保存原生数组包装。
-        local names = {}
-        local okLen, count = pcall(function() return #rows end)
-        if not okLen then return true end
-        for i=1,count do names[i] = asString(rows[i]) end
-        g.rowNames = names
+    if index ~= nil then
+        if not g.rowNames then
+            local ok, rows = pcall(function() return g.minerals:GetRowNames() end)
+            if ok and rows ~= nil then g.rowNames = rows end
+        end
+        local name
+        if g.rowNames then
+            local ok, raw = pcall(function() return g.rowNames[index + 1] end)
+            if ok then name = asString(raw) end
+        end
+        -- 行名数组从 1 开始，索引从 0 开始。
+        if name ~= nil then return name == expectedName end
     end
-    local name = g.rowNames[index + 1]
-    return name == nil or name == expectedName
+    -- 索引读取失败或越界时退回基础颜色核对，颜色同样取自体素材质本身。
+    local expected = expectedColor(g,expectedName)
+    local actual = g.colors[k]
+    if expected == nil or actual == nil then return true end
+    if not loggedColor then
+        loggedColor = true
+        print('[CounterTools] 放大镜：矿物索引不可用，改用颜色核对表面材质\n')
+    end
+    return nearColor(actual,expected)
 end
 
 local function index(g,p)
@@ -100,9 +161,16 @@ local function cell(g,k)
         local k2 = index(g,v.Position)
         if v.Value <= 0 then
             g.cells[k2] = SOLID
+            local idx
             if g.voxelLib and g.voxelLib.GetSingleIndex and v.Material ~= nil then
-                local ok, idx = pcall(function() return g.voxelLib:GetSingleIndex(v.Material) end)
-                if ok then g.materials[k2] = toIndex(idx) end
+                local ok, value = pcall(function() return g.voxelLib:GetSingleIndex(v.Material) end)
+                if ok then idx = toIndex(value) end
+            end
+            if idx ~= nil then
+                g.materials[k2] = idx
+            else
+                local color = materialColor(g.voxelLib,v.Material)
+                if color ~= nil then g.colors[k2] = color end
             end
         else
             g.cells[k2] = AIR
