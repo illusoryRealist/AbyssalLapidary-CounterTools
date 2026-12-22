@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.6.0**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.6.1**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -24,8 +24,8 @@ Tested on Steam Windows **Build 27375866** (UE 5.7). Version **v1.6.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.6.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.6.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.6.1-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.6.1.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -47,7 +47,7 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - Surface coloring is an outer-surface approximation and may miss tiny bevels or deep recesses.
 - The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
 - Polish-all keeps the vanilla ~8% damage floor and does not repair gems to 0%.
-- Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop, same-ore chaining, and hand drill precision mode depend on internal interfaces for Build 27375866 and may need updating after a game patch.
+- Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop, same-ore chaining, and hand drill precision mode depend on internal interfaces for game v1.0.7 and may need updating after a game patch.
 - Same-ore chaining pauses instead of striking when the next selection's ore type cannot be confirmed.
 - The merchant purchase toolbar supports the tea merchant and hardware store only.
 - Check `GCMC\Binaries\Win64\ue4ss\UE4SS.log` for lines tagged `[CounterTools]`.
