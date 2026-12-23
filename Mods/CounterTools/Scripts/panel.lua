@@ -44,6 +44,8 @@ local hooksReady = false
 
 local counterUI = nil
 local workbenchUI = nil
+local adornmentUI = nil
+local toastUI = nil
 local cardUI = nil
 local oreTags = {}
 local loggedTagDiag = false
@@ -285,7 +287,7 @@ local function setPanelPosition(ui, x, y)
 end
 
 local function panelPositionFor(ui, space)
-    local x, y = DEFAULT_PANEL_X, DEFAULT_PANEL_Y
+    local x, y = ui.defaultX or DEFAULT_PANEL_X, ui.defaultY or DEFAULT_PANEL_Y
     if ui.posNorm then
         x, y = ui.posNorm.x * space.maxX, ui.posNorm.y * space.maxY
     end
@@ -385,6 +387,7 @@ function M.pollInputs(busy)
     pollDragHandle(counterUI)
     pollDragHandle(workbenchUI)
     pollDragHandle(shopUI)
+    pollDragHandle(adornmentUI)
     -- 连续凿石期间只降频轮询兜底，点击事件和拖动仍每帧响应。
     if busy then
         local now = os.clock()
@@ -1208,8 +1211,211 @@ function M.updateShop(ctx,player,vm,action,handlersOrOnMove)
     elseif kind=='main' then updateShopMain(ui,vm) end
 end
 
+local function closeToast()
+    if not toastUI then return end
+    if valid(toastUI.win) then
+        pcall(function() toastUI.win:RemoveFromParent() end)
+    end
+    toastUI = nil
+end
+
+local function closeAdornment()
+    if not adornmentUI then return end
+    for k in pairs(adornmentUI.buttons) do btnCallbacks[k] = nil end
+    for k, rec in pairs(tglCallbacks) do
+        if rec == adornmentUI.tglEnabledRec or rec == adornmentUI.tglPromptRec then tglCallbacks[k] = nil end
+    end
+    if valid(adornmentUI.win) then
+        pcall(function() adornmentUI.win:RemoveFromParent() end)
+    end
+    adornmentUI = nil
+end
+
+local function trackAdornmentButton(ui, btn)
+    local a = addr(btn)
+    if a then ui.buttons[a] = true end
+end
+
+local function adornmentButton(ui, ctx, player, win, parent, label, width, height, onClick)
+    local outer, btn = makeButton(ctx, player, win, label, width, height, function()
+        local fn = ui.handlers and ui.handlers[onClick.field]
+        if fn then fn(onClick.key) end
+    end)
+    trackAdornmentButton(ui, btn)
+    addHChild(parent, outer, 0, 4, 2)
+    return btn
+end
+
+local function buildAdornmentUI(ctx, player, vm, handlers)
+    ensureHooks()
+    closeAdornment()
+    local baseY = DEFAULT_PANEL_Y + 40
+    local win, root = createToolbarShell(ctx, player, 8, 6, 8, 8, DEFAULT_PANEL_X, baseY, 650, VIS_VISIBLE)
+    local ui = {
+        win = win,
+        root = root,
+        ctx = ctx,
+        player = player,
+        handlers = handlers or {},
+        playerId = addr(player),
+        buttons = {},
+        rows = {},
+        posNorm = parsePosition(vm.position),
+        defaultX = DEFAULT_PANEL_X,
+        defaultY = baseY,
+        lastX = DEFAULT_PANEL_X,
+        lastY = baseY,
+        dragging = nil,
+        visible = true,
+    }
+
+    local header = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
+    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
+    ui.handleBtn = handleBtn
+    addHChild(header, handleBox, 0, 4, 2)
+    addHChild(header, makeText(ctx, player, '饰品套装自动切换', PATH_STYLE_S, COL.gold), 0, 0, 2)
+    addVChild(root, header, 0, 4)
+
+    local tglEnabled, enabledRec = makeToggle(ctx, player, '自动切换', vm.enabled ~= false, function(on)
+        local fn = ui.handlers and ui.handlers.onToggleEnabled
+        if fn then fn(on) end
+    end)
+    ui.tglEnabled, ui.tglEnabledRec = tglEnabled, enabledRec
+    addVChild(root, tglEnabled, 2, 2)
+
+    for _, f in ipairs(vm.functions or {}) do
+        local row = spawnWidget('/Script/UMG.HorizontalBox', win)
+        pcall(function() row:SetVisibility(VIS_SELF_INVIS) end)
+        addHChild(row, makeText(ctx, player, (f.label or f.key) .. '：', PATH_STYLE_SS, COL.parchment), 0, 2, 2)
+        local value = makeText(ctx, player, '', PATH_STYLE_SS, COL.gold)
+        addHChild(row, value, 0, 4, 2)
+        adornmentButton(ui, ctx, player, win, row, '选择', 54, 26, { field = 'onCycle', key = f.key })
+        addVChild(root, row, 0, 2)
+        ui.rows[f.key] = { value = value }
+    end
+
+    local actions = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() actions:SetVisibility(VIS_SELF_INVIS) end)
+    local saveBox, btnSave = makeButton(ctx, player, win, '保存', 64, 28, function()
+        local fn = ui.handlers and ui.handlers.onSave
+        if fn then fn() end
+    end)
+    local clearBox, btnClear = makeButton(ctx, player, win, '清空', 64, 28, function()
+        local fn = ui.handlers and ui.handlers.onClear
+        if fn then fn() end
+    end)
+    trackAdornmentButton(ui, btnSave)
+    trackAdornmentButton(ui, btnClear)
+    addHChild(actions, saveBox, 0, 6, 2)
+    addHChild(actions, clearBox, 0, 0, 2)
+    addVChild(root, actions, 2, 2)
+
+    local tglPrompt, promptRec = makeToggle(ctx, player, '切换提示', vm.prompt ~= false, function(on)
+        local fn = ui.handlers and ui.handlers.onTogglePrompt
+        if fn then fn(on) end
+    end)
+    ui.tglPrompt, ui.tglPromptRec = tglPrompt, promptRec
+    addVChild(root, tglPrompt, 2, 2)
+
+    ui.info = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
+    addVChild(root, ui.info, 2, 0)
+    ui.status = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
+    addVChild(root, ui.status, 2, 0)
+    return ui
+end
+
+local function updateAdornmentUI(ui, vm)
+    local names = vm.names or {}
+    local assigns = vm.assignments or {}
+    for _, f in ipairs(vm.functions or {}) do
+        local r = ui.rows[f.key]
+        if r then
+            local name = assigns[f.key]
+            if type(name) == 'string' and name ~= '' then
+                setText(r.value, name, COL.gold)
+            else
+                setText(r.value, '未设置', COL.muted)
+            end
+        end
+    end
+    if ui.info then
+        if #names > 0 then
+            setText(ui.info, ('可用方案：%d 个（点击「选择」切换）'):format(#names), COL.muted)
+        else
+            setText(ui.info, '暂无可用方案，请先新建并保存饰品方案', COL.corrupt)
+        end
+    end
+    if ui.status then
+        setText(ui.status, vm.status or '', vm.statusTone == 'ok' and COL.ok or COL.status)
+    end
+    local wantEnabled = vm.enabled ~= false
+    if ui.tglEnabledRec and ui.tglEnabledRec.lastOn ~= wantEnabled then
+        ui.tglEnabledRec.lastOn = wantEnabled
+        pcall(function() ui.tglEnabled:SetIsOn(wantEnabled, false, false) end)
+    end
+    local want = vm.prompt ~= false
+    if ui.tglPromptRec and ui.tglPromptRec.lastOn ~= want then
+        ui.tglPromptRec.lastOn = want
+        pcall(function() ui.tglPrompt:SetIsOn(want, false, false) end)
+    end
+end
+
+function M.updateAdornmentOutfit(ctx, player, vm, handlers)
+    if not vm or vm.hidden or not valid(player) then closeAdornment(); return end
+    if needsToolbar(adornmentUI, player) then
+        closeAdornment()
+        adornmentUI = buildAdornmentUI(ctx or player, player, vm, handlers)
+    end
+    local ui = adornmentUI
+    ui.ctx = ctx or player
+    ui.player = player
+    if handlers then ui.handlers = handlers end
+    updateAdornmentUI(ui, vm)
+    syncPanelPosition(ui, vm)
+end
+
+function M.hideAdornmentOutfit()
+    closeAdornment()
+end
+
+function M.hasAdornmentOutfit()
+    return adornmentUI ~= nil and valid(adornmentUI.win)
+end
+
+function M.showToast(ctx, player, text, seconds)
+    if not valid(ctx) or not valid(player) then return false end
+    closeToast()
+    local ok, err = pcall(function()
+        local win, root = createToolbarShell(ctx, player, 8, 3, 8, 3, nil, nil, 900, VIS_VISIBLE)
+        addVChild(root, makeText(ctx, player, tostring(text or ''), PATH_STYLE_SS, COL.parchment), 0, 0)
+        local vp = viewportInfo(ctx)
+        local x = vp and (vp.width * 0.5) or 640
+        pcall(function()
+            win:SetAnchorsInViewport({Minimum={X=0, Y=0}, Maximum={X=0, Y=0}})
+            win:SetAlignmentInViewport({X=0.5, Y=0})
+            win:SetPositionInViewport({X=x, Y=56}, false)
+        end)
+        toastUI = {win = win, untilT = os.clock() + (tonumber(seconds) or 1.5)}
+    end)
+    if not ok then
+        logFn('切换提示显示失败：' .. tostring(err))
+        closeToast()
+        return false
+    end
+    return true
+end
+
+function M.tickToast(now)
+    if toastUI and (not valid(toastUI.win) or (now or os.clock()) >= toastUI.untilT) then
+        closeToast()
+    end
+end
+
 function M.destroyAll()
     closeShop()
+    closeAdornment()
+    closeToast()
     shopPosNorm=nil
     destroyToolbar(counterUI)
     destroyToolbar(workbenchUI)
@@ -1220,6 +1426,8 @@ end
 
 function M._resetForTest()
     closeShop()
+    closeAdornment()
+    closeToast()
     shopPosNorm=nil
     btnCallbacks = {}
     tglCallbacks = {}

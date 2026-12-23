@@ -833,4 +833,93 @@ check('merchant panel drags, remembers position and applies saved coordinates',f
     assert(near(win._pos.X,maxX) and near(win._pos.Y,maxY),'saved position was not applied or clamped')
 end)
 
+local function outfitVM(over)
+    local vm={functions={
+        {key='workbench',label='凿石套装'},{key='consumables',label='消耗品套装'},
+        {key='facet',label='刻面套装'},{key='sell',label='售卖套装'},{key='buy',label='购买套装'}},
+        names={'方案一','方案二'},assignments={workbench='方案二'},enabled=true,prompt=true,status='待保存'}
+    for k,v in pairs(over or {}) do vm[k]=v end
+    return vm
+end
+
+check('adornment outfit panel selects presets, saves, clears, toggles prompt and cleans up',function()
+    resetAll()
+    local ctx,player,events=obj(),obj(),{}
+    local handlers={
+        onCycle=function(k) events[#events+1]={'cycle',k} end,
+        onSave=function() events[#events+1]={'save'} end,
+        onClear=function() events[#events+1]={'clear'} end,
+        onToggleEnabled=function(on) events[#events+1]={'enabled',on} end,
+        onTogglePrompt=function(on) events[#events+1]={'prompt',on} end,
+        onMove=function(pos) events[#events+1]={'move',pos} end,
+    }
+    panel.updateAdornmentOutfit(ctx,player,outfitVM(),handlers)
+    local win=assert(viewportWidgets[1])
+    assert(findButton('保存',win) and findButton('清空',win) and findToggle('自动切换',win) and findToggle('切换提示',win))
+    assert(findText('凿石套装：',win) and findText('方案二',win) and findText('未设置',win))
+    local selects={}
+    for _,b in ipairs(createdButtons) do
+        if b.DisplayText.TextBlock.text=='选择' and ownerWindow(b)==win then selects[#selects+1]=b end
+    end
+    assert(#selects==5,'expected five preset select buttons')
+    click(selects[1])
+    assert(#events==1 and events[1][1]=='cycle' and events[1][2]=='workbench','select did not cycle workbench')
+    local before=#events
+    click(findButton('保存',win))
+    assert(#events==before+1 and events[#events][1]=='save','save callback missing')
+    before=#events;click(findButton('清空',win))
+    assert(#events==before+1 and events[#events][1]=='clear','clear callback missing')
+    local enabledToggle=assert(findToggle('自动切换',win))
+    before=#events;enabledToggle.IsOn=false;panel.pollInputs()
+    assert(#events==before+1 and events[#events][1]=='enabled' and events[#events][2]==false,'enabled toggle callback missing')
+    local toggle=assert(findToggle('切换提示',win))
+    before=#events;toggle.IsOn=false;panel.pollInputs()
+    assert(#events==before+1 and events[#events][1]=='prompt' and events[#events][2]==false,'prompt toggle callback missing')
+    panel.updateAdornmentOutfit(ctx,player,outfitVM({names={},assignments={facet='方案二'},enabled=false,prompt=false,status='已保存'}),handlers)
+    assert(viewportWidgets[1]==win,'panel was rebuilt on refresh')
+    assert(findText('暂无可用方案，请先新建并保存饰品方案',win))
+    assert(findText('已保存',win))
+    assert(findToggle('自动切换',win).IsOn==false,'enabled toggle did not reflect vm state')
+    assert(findToggle('切换提示',win).IsOn==false,'prompt toggle did not reflect vm state')
+    local oldButton=assert(findButton('保存',win))
+    panel.updateAdornmentOutfit(ctx,player,nil)
+    assert(#viewportWidgets==0,'hidden adornment panel stayed in viewport')
+    before=#events
+    click(oldButton)
+    toggle.IsOn=true;panel.pollInputs()
+    assert(#events==before,'hidden adornment panel retained callbacks')
+end)
+
+check('adornment outfit panel drags and persists normalized position',function()
+    resetAll()
+    local ctx,player,moved=obj(),obj(),nil
+    local handlers={onMove=function(pos) moved=pos end}
+    panel.updateAdornmentOutfit(ctx,player,outfitVM(),handlers)
+    local win=assert(viewportWidgets[1])
+    local handle=assert(findButton('≡',win))
+    local maxX,maxY=viewLogical.W-panelW,viewLogical.H-panelH
+    mouseLogical={X=30,Y=190};press(handle)
+    mouseLogical={X=130,Y=290};panel.pollInputs()
+    assert(near(win._pos.X,124) and near(win._pos.Y,280),('adornment panel did not drag: %s,%s'):format(tostring(win._pos.X),tostring(win._pos.Y)))
+    release(handle)
+    assert(moved and near(moved.x,124/maxX) and near(moved.y,280/maxY),'adornment drag did not save position')
+    panel.updateAdornmentOutfit(ctx,player,outfitVM({position={x=1,y=1}}),handlers)
+    assert(near(win._pos.X,maxX) and near(win._pos.Y,maxY),'adornment saved position was not applied')
+end)
+
+check('outfit toast uses small neutral text and closes after 1.5 seconds',function()
+    resetAll()
+    local ctx,player=obj(),obj()
+    assert(panel.showToast(ctx,player,'已切换：日常'))
+    local win=assert(viewportWidgets[1])
+    local text=assert(findText('已切换：日常',win))
+    assert(text.TextStyle._path:find('TS_Text_SS',1,true),'toast text is not small')
+    assert(text.TextBlock.color.B > 0.7,'toast text is not neutral')
+    assert(near(win._pos.X,viewLogical.W/2) and near(win._align.X,0.5),'toast is not centered')
+    panel.tickToast(now+1.49)
+    assert(#viewportWidgets==1,'toast disappeared before 1.5 seconds')
+    panel.tickToast(now+1.5)
+    assert(#viewportWidgets==0,'toast stayed after 1.5 seconds')
+end)
+
 assert(failures == 0, failures .. ' panel failures')

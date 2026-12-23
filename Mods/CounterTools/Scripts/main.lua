@@ -5,6 +5,7 @@ local Precision = require('precision')
 local Panel = require('panel')
 local Tools = require('tools')
 local Shop = require('shop')
+local Outfit = require('outfit')
 
 local GROUPS = 'VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA'
 local ORES = 'VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA'
@@ -31,6 +32,8 @@ local wantBenchLight = false
 local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
+local outfitDraft, outfitStatus, outfitNames = {}, nil, {}
+local outfitPageOpen = false
 
 local function log(msg) print('[CounterTools] ' .. tostring(msg) .. '\n') end
 local function valid(o) return o and o:IsValid() end
@@ -83,6 +86,7 @@ local function loadSettings()
         local cfg = chunk()
         if type(cfg) == 'table' then
             Shop.load(cfg)
+            Outfit.load(cfg)
             local legacy = cfg.showTags
             if legacy == nil then legacy = cfg.pinInfo end
             if cfg.showCounterTags ~= nil then
@@ -103,6 +107,7 @@ local function loadSettings()
             counterPosition, benchPosition, shopPosition = cfg.counterPosition, cfg.benchPosition, cfg.shopPosition
         end
     end)
+    outfitDraft = Outfit.copyAssignments()
 end
 
 local function positionText(pos)
@@ -114,9 +119,9 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s, %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings())
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings(), Outfit.settings())
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -155,6 +160,16 @@ local function getPlayer(ctx)
     local ok, p = pcall(function() return gs:GetPlayerController(ctx, 0) end)
     if ok and valid(p) then return p end
     return nil
+end
+
+local cachedPC, nextPcFind = nil, 0
+local function getCurrentPlayer(now)
+    now = now or os.clock()
+    if not valid(cachedPC) and now >= nextPcFind then
+        cachedPC = FindFirstOf('BP_GCMCPlayerController_C')
+        if not valid(cachedPC) then nextPcFind = now + 1.0 end
+    end
+    return valid(cachedPC) and cachedPC or nil
 end
 
 local function pawnMatches(pawn, keyword)
@@ -983,22 +998,22 @@ local function updateFloatingTags()
             benchNextTags = nil
             return
         end
-        local ore, world = workbenchOre()
-        local record = ore and ownedRecord(ore)
-        if not record or not (record.result or record.colors) then
-            Panel.hideOreTags()
-            benchNextTags = nil
-            return
-        end
-        -- 凿石重算矿石体素期间暂停边界投影，避免与体素重建争抢主线程
-        if ore.Calculating then
-            return
-        end
         if benchNextTags and now < benchNextTags then
-            Panel.animateOreTags(now)
+            if next(benchTagRows) and now >= benchBusyUntil then Panel.animateOreTags(now) end
             return
         end
         benchNextTags = now + 0.12
+        local ore, world = workbenchOre()
+        local record = ore and ownedRecord(ore)
+        if not record or not (record.result or record.colors) then
+            if next(benchTagRows) then
+                for k in pairs(benchTagRows) do benchTagRows[k] = nil end
+            end
+            Panel.hideOreTags()
+            return
+        end
+        -- 凿石重算矿石体素期间暂停边界投影，避免与体素重建争抢主线程
+        if ore.Calculating then return end
         for k in pairs(benchTagRows) do benchTagRows[k] = nil end
         benchTagRow.key = record.key
         benchTagRow.world = world
@@ -1207,11 +1222,123 @@ local workbenchHandlers = {
 local shopHandlers = {
     onMove = function(pos) shopPosition = pos; saveSettings() end,
 }
+local outfitHandlers = {
+    onCycle = function(key)
+        local names = outfitNames or {}
+        if #names == 0 then
+            outfitStatus = '暂无可用方案，请先新建并保存饰品方案'
+        else
+            local draft = outfitDraft or Outfit.copyAssignments()
+            local cur = draft[key]
+            local idx = 0
+            if type(cur) == 'string' then
+                for i, n in ipairs(names) do
+                    if n == cur then idx = i; break end
+                end
+            end
+            local nextIdx = idx + 1
+            if nextIdx > #names then nextIdx = 0 end
+            draft[key] = nextIdx == 0 and nil or names[nextIdx]
+            outfitDraft = draft
+            outfitStatus = '待保存'
+        end
+        guarded(refreshUI)
+    end,
+    onSave = function()
+        Outfit.setAssignments(outfitDraft)
+        saveSettings()
+        outfitStatus = '已保存'
+        guarded(refreshUI)
+    end,
+    onClear = function()
+        outfitDraft = {}
+        Outfit.clearAssignments()
+        saveSettings()
+        outfitStatus = '已清空'
+        guarded(refreshUI)
+    end,
+    onToggleEnabled = function(isOn)
+        Outfit.setEnabled(isOn)
+        saveSettings()
+        guarded(refreshUI)
+    end,
+    onTogglePrompt = function(isOn)
+        Outfit.setPrompt(isOn)
+        saveSettings()
+        guarded(refreshUI)
+    end,
+    onMove = function(pos)
+        Outfit.setPosition(pos)
+        saveSettings()
+    end,
+}
 
 refreshUI = function()
     local mode, station, player = detectStation()
     local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
     activeStation, activePlayer = station, player
+
+    local nowOutfit = os.clock()
+    local outfitPlayer = valid(player) and player or getCurrentPlayer(nowOutfit)
+    if valid(outfitPlayer) then
+        guarded(function()
+            if not Outfit.getEnabled() then
+                Outfit.observe(nil, outfitPlayer)
+                return
+            end
+            local pawn = nil
+            pcall(function()
+                if outfitPlayer.K2_GetPawn then pawn = outfitPlayer:K2_GetPawn() end
+            end)
+            local facet = pawnMatches(pawn, 'BP_FacetingTable')
+            local oreStorage = pawnMatches(pawn, 'BP_OreStorage')
+            local sell = false
+            if oreStorage then
+                local okSt, st = pcall(function() return tonumber(pawn.StorageState) end)
+                if okSt then sell = (st == 1 or st == 2) end
+            end
+            if not sell and mode == nil and not facet and not oreStorage and Outfit.getAssignment('sell') then
+                sell = Outfit.isAuctionReady(nowOutfit)
+            end
+            local buy = mode == 'counter' and valid(station)
+                and station.GuestOnTable and station.ShowingOres
+            local toolOutfit, toolId
+            if mode == 'workbench' then toolOutfit, toolId = Outfit.heldToolOutfit(station) end
+            Outfit.observe({
+                workbench = mode == 'workbench',
+                workbenchPickup = toolOutfit == 'workbench' and toolId or nil,
+                consumables = toolOutfit == 'consumables' and toolId,
+                facet = facet,
+                sell = sell,
+                buy = buy and true or false,
+            }, outfitPlayer)
+        end)
+        local page = Outfit.getAdornmentPage(outfitPlayer)
+        if valid(page) then
+            if not outfitPageOpen then
+                outfitPageOpen = true
+                outfitDraft = Outfit.copyAssignments()
+                outfitStatus = nil
+            end
+            outfitNames = Outfit.readPresets(page)
+            Panel.updateAdornmentOutfit(outfitPlayer, outfitPlayer, {
+                functions = Outfit.getFunctions(),
+                names = outfitNames,
+                assignments = outfitDraft or Outfit.copyAssignments(),
+                enabled = Outfit.getEnabled(),
+                prompt = Outfit.getPrompt(),
+                position = Outfit.getPosition(),
+                status = outfitStatus,
+            }, outfitHandlers)
+        else
+            outfitPageOpen = false
+            outfitNames = {}
+            Panel.updateAdornmentOutfit(outfitPlayer, outfitPlayer, nil)
+        end
+    else
+        outfitPageOpen = false
+        Panel.hideAdornmentOutfit()
+    end
     if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled) end
     if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
         refreshTools()
@@ -1289,11 +1416,15 @@ loadSettings()
 Polish.setEnabled(true)
 Polish.setLogger(log)
 Panel.setLogger(log)
+Outfit.setNotifier(function(player, text)
+    return Panel.showToast(player, player, text)
+end)
 
 local nextSync, nextPolish, polishDone = 0, 0, false
 local function tick()
     local now = os.clock()
-    if activeMode then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
+    guarded(Panel.tickToast, now)
+    if activeMode or outfitPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
     if activeMode == 'workbench' and (precisionEnabled or drillEnabled) then
         local ok, err = pcall(Precision.step)
         if not ok then
@@ -1379,4 +1510,4 @@ else
     end)
 end
 
-log('已加载：紧凑工具栏 + 矿石上方悬浮信息 + 抛光石全抛开关')
+log('已加载：紧凑工具栏 + 矿石上方悬浮信息 + 抛光石全抛开关 + 饰品套装自动切换')
