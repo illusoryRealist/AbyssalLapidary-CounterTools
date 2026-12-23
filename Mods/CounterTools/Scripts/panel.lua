@@ -177,14 +177,24 @@ local function setButtonLabel(btn, label)
         if valid(ksl) and ksl.SetTextPropertyByName then
             ksl:SetTextPropertyByName(btn, FName('Text'), FText(label))
         end
-        btn:Refresh()
     end)
-    pcall(function()
-        local t = btn.DisplayText or btn.WBP_GCMCText
-        if valid(t) and valid(t.TextBlock) and t.TextBlock:GetText():ToString() ~= label then
-            t.TextBlock:SetText(FText(label))
+    -- WBP_GCMCButton 蓝图实际刷新方法为 Refresh_1，优先调用它同步内部 WBP_GCMCText_1
+    local refreshed = pcall(function() btn:Refresh_1() end)
+    if not refreshed then
+        pcall(function() btn:Refresh() end)
+    end
+    -- 兜底直接同步文本块（实机子控件名为 WBP_GCMCText_1；逐字段独立 pcall 防止无效 UObject 短路）
+    for _, field in ipairs({'WBP_GCMCText_1', 'DisplayText', 'WBP_GCMCText'}) do
+        local ok, t = pcall(function() return btn[field] end)
+        if ok and valid(t) then
+            pcall(function()
+                if valid(t.TextBlock) and t.TextBlock:GetText():ToString() ~= label then
+                    t.TextBlock:SetText(FText(label))
+                end
+            end)
+            break
         end
-    end)
+    end
 end
 
 local function fireButton(rec)
@@ -196,7 +206,7 @@ local function fireButton(rec)
     if not ok then logFn('按钮回调异常：' .. tostring(err)) end
 end
 
-local function makeButton(ctx, player, outer, label, width, height, onClick)
+local function makeButton(ctx, player, outer, label, width, height, onClick, stylePath)
     local sb = spawnWidget('/Script/UMG.SizeBox', outer)
     pcall(function() sb:SetWidthOverride(width or 90) end)
     pcall(function() sb:SetHeightOverride(height or 30) end)
@@ -208,7 +218,7 @@ local function makeButton(ctx, player, outer, label, width, height, onClick)
         btn.EnableFrame = true
         btn.EnableSound = true
         btn.AutoHoverAnim = true
-        local st = loadAsset(PATH_STYLE_SS) or loadAsset(PATH_STYLE_S)
+        local st = loadAsset(stylePath or PATH_STYLE_SS) or loadAsset(PATH_STYLE_S)
         if valid(st) then
             btn.OverrideTextStyle = true
             btn.TextStyle = st
@@ -229,9 +239,14 @@ local function makeButton(ctx, player, outer, label, width, height, onClick)
     return sb, btn
 end
 
-local function makeToggle(ctx, player, label, initialOn, onChanged)
+local function makeToggle(ctx, player, label, initialOn, onChanged, stylePath)
     local tgl = createUserWidget(ctx, player, PATH_TOGGLE)
     pcall(function() tgl:SetText(FText(label)) end)
+    if stylePath then
+        pcall(function()
+            if valid(tgl.Text_Label) then setTextStyle(tgl.Text_Label, stylePath) end
+        end)
+    end
     pcall(function() tgl:SetIsOn(initialOn and true or false, false, false) end)
     -- 禁用键盘焦点，防止点击开关后按空格/回车把开关静默翻回关闭
     pcall(function() tgl.bIsFocusable = false end)
@@ -390,6 +405,15 @@ local function ensureHooks()
     end
 end
 
+local function recVisible(rec)
+    local p = rec.panel
+    if not p then return true end
+    if p.visible == false then return false end
+    if rec.inSettings and not p.settingsOpen then return false end
+    if rec.inRows and p.enabled == false then return false end
+    return true
+end
+
 function M.pollInputs(busy)
     pollDragHandle(counterUI)
     pollDragHandle(workbenchUI)
@@ -402,7 +426,7 @@ function M.pollInputs(busy)
         nextInputPoll = now + 0.125
     end
     for a, rec in pairs(btnCallbacks) do
-        if not rec.panel or rec.panel.visible ~= false then
+        if recVisible(rec) then
             if valid(rec.widget) then
                 local okP, isPressed = pcall(function()
                     local inner = rec.widget.Button
@@ -422,7 +446,7 @@ function M.pollInputs(busy)
         end
     end
     for a, rec in pairs(tglCallbacks) do
-        if not rec.panel or rec.panel.visible ~= false then
+        if recVisible(rec) then
             if valid(rec.widget) then
                 local okVal, cur = pcall(function() return rec.widget.IsOn and true or false end)
                 if okVal and cur ~= rec.lastOn then
@@ -479,12 +503,14 @@ local function destroyToolbar(ui)
     if not ui then return end
     -- 读档后旧控件可能已失效，按注册时保存的引用清理，不再读取旧控件地址。
     for key, rec in pairs(btnCallbacks) do
-        if rawequal(rec.widget, ui.btnInspect) or rawequal(rec.widget, ui.btnLight) or rawequal(rec.widget, ui.btnLoupe) then
+        if rawequal(rec.widget, ui.btnInspect) or rawequal(rec.widget, ui.btnLight)
+            or rawequal(rec.widget, ui.btnLoupe) or rawequal(rec.widget, ui.btnSettings) then
             btnCallbacks[key] = nil
         end
     end
     for key, rec in pairs(tglCallbacks) do
-        if rec == ui.tglPinRec or rec == ui.coatRec or rec == ui.precisionRec or rec == ui.chainRec or rec == ui.drillRec then
+        if rec == ui.tglPinRec or rec == ui.autoInspectRec
+            or rec == ui.precisionRec or rec == ui.chainRec or rec == ui.drillRec then
             tglCallbacks[key] = nil
         end
     end
@@ -493,8 +519,8 @@ local function destroyToolbar(ui)
     end
 end
 
--- 紧凑单行柜台工具栏（不堆叠表格，避免界面过长）
-local function buildCounterUI(ctx, player, handlers, showTags)
+-- 紧凑单行柜台工具栏（固定宽度，照色状态单按钮收口）
+local function buildCounterUI(ctx, player, handlers, showTags, autoInspect)
     ensureHooks()
     destroyToolbar(counterUI)
     counterUI = nil
@@ -504,17 +530,32 @@ local function buildCounterUI(ctx, player, handlers, showTags)
     local bar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() bar:SetVisibility(VIS_SELF_INVIS) end)
     local handleBox, handleBtn   = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
-    local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 88, 30, handlers.onInspect)
-    local lightBox, btnLight     = makeButton(ctx, player, win, '表面照色', 88, 30, handlers.onToggleLight)
-    local loupeBox, btnLoupe     = makeButton(ctx, player, win, LOUPE_LABEL, LOUPE_BUTTON_WIDTH, 30, handlers.onLoupe)
-    local tglPin, tglPinRec      = makeToggle(ctx, player, '显示悬浮', showTags, handlers.onTogglePin)
-    local tglCoat, coatRec       = makeToggle(ctx, player, '显示照色', true, handlers.onToggleCoat)
+    local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 84, 30, function()
+        local fn = counterUI and counterUI.handlers and counterUI.handlers.onInspect
+        if fn then fn() end
+    end)
+    local lightBox, btnLight     = makeButton(ctx, player, win, '表面照色', 84, 30, function()
+        local fn = counterUI and counterUI.handlers and counterUI.handlers.onToggleLight
+        if fn then fn() end
+    end)
+    local loupeBox, btnLoupe     = makeButton(ctx, player, win, LOUPE_LABEL, LOUPE_BUTTON_WIDTH, 30, function()
+        local fn = counterUI and counterUI.handlers and counterUI.handlers.onLoupe
+        if fn then fn() end
+    end)
+    local tglAutoInspect, autoInspectRec = makeToggle(ctx, player, '自动检测', autoInspect, function(on)
+        local fn = counterUI and counterUI.handlers and counterUI.handlers.onToggleAutoInspect
+        if fn then fn(on) end
+    end)
+    local tglPin, tglPinRec      = makeToggle(ctx, player, '显示悬浮', showTags, function(on)
+        local fn = counterUI and counterUI.handlers and counterUI.handlers.onTogglePin
+        if fn then fn(on) end
+    end)
     addHChild(bar, handleBox, 0, 6, 2)
     addHChild(bar, inspectBox, 0, 6, 2)
-    addHChild(bar, lightBox, 0, 8, 2)
+    addHChild(bar, lightBox, 0, 6, 2)
     addHChild(bar, loupeBox, 0, 8, 2)
+    addHChild(bar, tglAutoInspect, 0, 6, 2)
     addHChild(bar, tglPin, 0, 0, 2)
-    addHChild(bar, tglCoat, 8, 0, 2)
     addVChild(root, bar, 0, 0)
 
     local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
@@ -532,10 +573,10 @@ local function buildCounterUI(ctx, player, handlers, showTags)
         btnInspect = btnInspect,
         btnLight = btnLight,
         btnLoupe = btnLoupe,
+        tglAutoInspect = tglAutoInspect,
+        autoInspectRec = autoInspectRec,
         tglPin = tglPin,
         tglPinRec = tglPinRec,
-        tglCoat = tglCoat,
-        coatRec = coatRec,
         statusText = statusText,
         posNorm = nil,
         lastX = DEFAULT_PANEL_X,
@@ -548,7 +589,8 @@ local function buildCounterUI(ctx, player, handlers, showTags)
         local rec = btnCallbacks[addr(btn)]
         if rec then rec.panel = counterUI end
     end
-    tglPinRec.panel, coatRec.panel = counterUI, counterUI
+    autoInspectRec.panel = counterUI
+    tglPinRec.panel = counterUI
     return counterUI
 end
 
@@ -560,8 +602,9 @@ end
 
 function M.updateCounter(ctx, player, vm, handlers)
     local showTags = (vm.showTags ~= nil) and (vm.showTags and true or false) or (vm.pinInfo and true or false)
+    local autoInspect = vm.autoInspect and true or false
     if needsToolbar(counterUI, player) then
-        buildCounterUI(ctx, player, handlers, showTags)
+        buildCounterUI(ctx, player, handlers, showTags, autoInspect)
     end
     local ui = counterUI
     ui.ctx, ui.player, ui.handlers = ctx, player, handlers
@@ -573,22 +616,31 @@ function M.updateCounter(ctx, player, vm, handlers)
     syncLoupeButton(ui, vm)
     syncToolButtons(ui, vm)
 
-    local label = vm.lit and '关闭照色' or '表面照色'
-    if vm.lightBusy then label = '取消照色' end
+    local label, lightActive
+    if vm.lightBusy then
+        label, lightActive = '取消照色', true
+    elseif vm.lit then
+        if vm.coatOn ~= false then
+            label, lightActive = '隐藏照色', true
+        else
+            label, lightActive = '显示照色', false
+        end
+    else
+        label, lightActive = '表面照色', false
+    end
     if ui.lightLabel ~= label then
         setButtonLabel(ui.btnLight, label)
         ui.lightLabel = label
     end
-    if ui.lit ~= vm.lit then
-        ui.lit = vm.lit
-        pcall(function() ui.btnLight:SetSelected(vm.lit) end)
-        ui.tglCoat:SetVisibility(vm.lit and VIS_VISIBLE or VIS_COLLAPSED)
-    end
-    if vm.lit and ui.coatRec.lastOn ~= vm.coatOn then
-        ui.coatRec.lastOn = vm.coatOn
-        ui.tglCoat:SetIsOn(vm.coatOn, false, false)
+    if ui.lightActive ~= lightActive then
+        ui.lightActive = lightActive
+        pcall(function() ui.btnLight:SetSelected(lightActive) end)
     end
 
+    if ui.autoInspectRec and vm.autoInspect ~= nil and ui.autoInspectRec.lastOn ~= autoInspect then
+        ui.autoInspectRec.lastOn = autoInspect
+        pcall(function() ui.tglAutoInspect:SetIsOn(autoInspect, false, false) end)
+    end
     if ui.tglPinRec and ui.tglPinRec.lastOn ~= showTags then
         ui.tglPinRec.lastOn = showTags
         pcall(function() ui.tglPin:SetIsOn(showTags, false, false) end)
@@ -889,42 +941,87 @@ function M.updateOreTags(ctx, player, rows)
     M.animateOreTags(now)
 end
 
--- 紧凑工作台工具栏（检测 + 表面照色 + 显示悬浮 + 显示照色 + 抛光石全抛）
+-- 紧凑工作台工具栏：常驻 1 行高频操作 + [设置] 折叠低频开关 + 空闲静音状态行
+local function setWorkbenchSettingsOpen(ui, open)
+    if not ui then return end
+    ui.settingsOpen = open and true or false
+    pcall(function() ui.settingsBar:SetVisibility(ui.settingsOpen and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    pcall(function() ui.btnSettings:SetSelected(ui.settingsOpen) end)
+end
+
 local function buildWorkbenchUI(ctx, player, vm, handlers)
     ensureHooks()
     destroyToolbar(workbenchUI)
     workbenchUI = nil
 
-    -- 两行紧凑布局：操作按钮与显示悬浮在首行；工具开关与显示照色在次行；说明共用状态行。
     local win, root = createToolbarShell(ctx, player, 8, 4, 8, 4, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
 
     local showTags = (vm.showTags ~= nil) and (vm.showTags and true or false) or (vm.pinInfo and true or false)
+    local autoInspect = vm.autoInspect and true or false
     local actionBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() actionBar:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn   = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
-    local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 80, 30, handlers.onInspect)
-    local lightBox, btnLight     = makeButton(ctx, player, win, '表面照色', 84, 30, handlers.onToggleLight)
-    local loupeBox, btnLoupe     = makeButton(ctx, player, win, LOUPE_LABEL, LOUPE_BUTTON_WIDTH, 30, handlers.onLoupe)
-    local tglPin, tglPinRec      = makeToggle(ctx, player, '显示悬浮', showTags, handlers.onTogglePin)
+    local handleBox, handleBtn     = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
+    local inspectBox, btnInspect   = makeButton(ctx, player, win, '一键检测', 80, 30, function()
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onInspect
+        if fn then fn() end
+    end)
+    local lightBox, btnLight       = makeButton(ctx, player, win, '表面照色', 84, 30, function()
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onToggleLight
+        if fn then fn() end
+    end)
+    local loupeBox, btnLoupe       = makeButton(ctx, player, win, LOUPE_LABEL, LOUPE_BUTTON_WIDTH, 30, function()
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onLoupe
+        if fn then fn() end
+    end)
+    local settingsBox, btnSettings = makeButton(ctx, player, win, '设置', 56, 30, function()
+        if workbenchUI then
+            local nextOpen = not workbenchUI.settingsOpen
+            setWorkbenchSettingsOpen(workbenchUI, nextOpen)
+            local fn = workbenchUI.handlers and workbenchUI.handlers.onToggleSettings
+            if fn then fn(nextOpen) end
+        end
+    end)
     addHChild(actionBar, handleBox, 0, 4, 2)
     addHChild(actionBar, inspectBox, 0, 4, 2)
     addHChild(actionBar, lightBox, 0, 6, 2)
     addHChild(actionBar, loupeBox, 0, 6, 2)
-    addHChild(actionBar, tglPin, 0, 0, 2)
-    addVChild(root, actionBar, 0, 2)
+    addHChild(actionBar, settingsBox, 0, 0, 2)
+    addVChild(root, actionBar, 0, 0)
 
-    local polishBar = spawnWidget('/Script/UMG.HorizontalBox', win)
-    pcall(function() polishBar:SetVisibility(VIS_SELF_INVIS) end)
-    local tglDrill, drillRec = makeToggle(ctx, player, '手钻精密操作', vm.drillEnabled, handlers.onToggleDrill)
-    local tglPrecision, precisionRec = makeToggle(ctx, player, '精密小凿自动停止', vm.precisionEnabled, handlers.onTogglePrecision)
-    local tglChain, chainRec = makeToggle(ctx, player, '同矿续凿', vm.precisionChainEnabled, handlers.onTogglePrecisionChain)
-    local tglCoat, coatRec = makeToggle(ctx, player, '显示照色', true, handlers.onToggleCoat)
-    pcall(function() tglCoat:SetVisibility(VIS_COLLAPSED) end)
-    addHChild(polishBar, tglPrecision, 0, 6, 2)
-    addHChild(polishBar, tglChain, 0, 6, 2)
-    addHChild(polishBar, tglDrill, 0, 6, 2)
-    addHChild(polishBar, tglCoat, 0, 0, 2)
-    addVChild(root, polishBar, 0, 0)
+    local toolRow = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() toolRow:SetVisibility(VIS_SELF_INVIS) end)
+    local tglPrecision, precisionRec = makeToggle(ctx, player, '小凿自动停', vm.precisionEnabled, function(on)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onTogglePrecision
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    local tglChain, chainRec = makeToggle(ctx, player, '同矿续', vm.precisionChainEnabled, function(on)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onTogglePrecisionChain
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    local tglDrill, drillRec = makeToggle(ctx, player, '手钻单发', vm.drillEnabled, function(on)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onToggleDrill
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    addHChild(toolRow, tglPrecision, 0, 6, 2)
+    addHChild(toolRow, tglChain, 0, 6, 2)
+    addHChild(toolRow, tglDrill, 0, 0, 2)
+    addVChild(root, toolRow, 3, 0)
+
+    local initOpen = vm.settingsOpen == true
+    local settingsBar = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() settingsBar:SetVisibility(initOpen and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    pcall(function() btnSettings:SetSelected(initOpen) end)
+    local tglAutoInspect, autoInspectRec = makeToggle(ctx, player, '自动检测', autoInspect, function(on)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onToggleAutoInspect
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    local tglPin, tglPinRec = makeToggle(ctx, player, '显示悬浮', showTags, function(on)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onTogglePin
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    addHChild(settingsBar, tglAutoInspect, 0, 8, 2)
+    addHChild(settingsBar, tglPin, 0, 0, 2)
+    addVChild(root, settingsBar, 3, 0)
 
     local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
     pcall(function() statusText:SetVisibility(VIS_COLLAPSED) end)
@@ -941,16 +1038,19 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         btnInspect = btnInspect,
         btnLight = btnLight,
         btnLoupe = btnLoupe,
-        tglPin = tglPin,
-        tglPinRec = tglPinRec,
-        tglChain = tglChain,
-        chainRec = chainRec,
-        tglCoat = tglCoat,
-        coatRec = coatRec,
+        btnSettings = btnSettings,
+        settingsBar = settingsBar,
+        settingsOpen = initOpen,
         tglPrecision = tglPrecision,
         precisionRec = precisionRec,
+        tglChain = tglChain,
+        chainRec = chainRec,
         tglDrill = tglDrill,
         drillRec = drillRec,
+        tglAutoInspect = tglAutoInspect,
+        autoInspectRec = autoInspectRec,
+        tglPin = tglPin,
+        tglPinRec = tglPinRec,
         statusText = statusText,
         posNorm = nil,
         lastX = DEFAULT_PANEL_X,
@@ -959,12 +1059,16 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         loupeBusy = false,
         visible = true,
     }
-    for _, btn in ipairs({btnInspect, btnLight, btnLoupe}) do
+    for _, btn in ipairs({btnInspect, btnLight, btnLoupe, btnSettings}) do
         local rec = btnCallbacks[addr(btn)]
         if rec then rec.panel = workbenchUI end
     end
-    tglPinRec.panel, chainRec.panel, coatRec.panel, precisionRec.panel, drillRec.panel =
-        workbenchUI, workbenchUI, workbenchUI, workbenchUI, workbenchUI
+    for _, rec in ipairs({precisionRec, chainRec, drillRec}) do
+        rec.panel = workbenchUI
+    end
+    for _, rec in ipairs({autoInspectRec, tglPinRec}) do
+        rec.panel, rec.inSettings = workbenchUI, true
+    end
     return workbenchUI
 end
 
@@ -999,8 +1103,18 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
     syncToolButtons(ui, vm)
 
     local hasCoat = vm.coatOn ~= nil
-    local lightActive = vm.lightBusy or hasCoat
-    local label = vm.lightBusy and '取消照色' or (hasCoat and '关闭照色' or '表面照色')
+    local label, lightActive
+    if vm.lightBusy then
+        label, lightActive = '取消照色', true
+    elseif hasCoat then
+        if vm.coatOn then
+            label, lightActive = '隐藏照色', true
+        else
+            label, lightActive = '显示照色', false
+        end
+    else
+        label, lightActive = '表面照色', false
+    end
     if ui.lightLabel ~= label then
         setButtonLabel(ui.btnLight, label)
         ui.lightLabel = label
@@ -1016,33 +1130,44 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         pcall(function() ui.tglPin:SetIsOn(showTags, false, false) end)
     end
 
-    if ui.hasCoat ~= hasCoat then
-        ui.hasCoat = hasCoat
-        ui.tglCoat:SetVisibility(hasCoat and VIS_VISIBLE or VIS_COLLAPSED)
+    if vm.autoInspect ~= nil then
+        local autoOn = vm.autoInspect and true or false
+        if ui.autoInspectRec.lastOn ~= autoOn then
+            ui.autoInspectRec.lastOn = autoOn
+            pcall(function() ui.tglAutoInspect:SetIsOn(autoOn, false, false) end)
+        end
     end
-    if hasCoat and ui.coatRec.lastOn ~= vm.coatOn then
-        ui.coatRec.lastOn = vm.coatOn
-        ui.tglCoat:SetIsOn(vm.coatOn, false, false)
+    if vm.precisionEnabled ~= nil then
+        local precOn = vm.precisionEnabled and true or false
+        if ui.precisionRec.lastOn ~= precOn then
+            ui.precisionRec.lastOn = precOn
+            pcall(function() ui.tglPrecision:SetIsOn(precOn, false, false) end)
+        end
     end
-
-    if vm.drillEnabled ~= nil and ui.drillRec.lastOn ~= vm.drillEnabled then
-        ui.drillRec.lastOn = vm.drillEnabled
-        ui.tglDrill:SetIsOn(vm.drillEnabled, false, false)
+    if vm.precisionChainEnabled ~= nil then
+        local chainOn = vm.precisionChainEnabled and true or false
+        if ui.chainRec.lastOn ~= chainOn then
+            ui.chainRec.lastOn = chainOn
+            pcall(function() ui.tglChain:SetIsOn(chainOn, false, false) end)
+        end
     end
-    if vm.precisionEnabled ~= nil and ui.precisionRec.lastOn ~= vm.precisionEnabled then
-        ui.precisionRec.lastOn = vm.precisionEnabled
-        ui.tglPrecision:SetIsOn(vm.precisionEnabled, false, false)
+    if vm.settingsOpen ~= nil then
+        local wantOpen = vm.settingsOpen and true or false
+        if ui.settingsOpen ~= wantOpen then
+            setWorkbenchSettingsOpen(ui, wantOpen)
+        end
     end
-    if vm.precisionChainEnabled ~= nil and ui.chainRec.lastOn ~= vm.precisionChainEnabled then
-        ui.chainRec.lastOn = vm.precisionChainEnabled
-        ui.tglChain:SetIsOn(vm.precisionChainEnabled, false, false)
+    if vm.drillEnabled ~= nil then
+        local drillOn = vm.drillEnabled and true or false
+        if ui.drillRec.lastOn ~= drillOn then
+            ui.drillRec.lastOn = drillOn
+            pcall(function() ui.tglDrill:SetIsOn(drillOn, false, false) end)
+        end
     end
-    local on = vm.polishEnabled and true or false
-    -- 说明与临时消息共用一行，避免额外长文字把工作台面板撑宽。
+    -- 空闲时收起状态行；仅在有进度、提示、抛光告警或结果时显示。
     local displayText, tone = vm.statusText, vm.statusTone
-    if displayText == nil and vm.polishEnabled ~= nil then
-        displayText = on and (vm.polishDesc or '全抛已开（8%下限 · 按面扣耐久）') or '原版单面'
-        tone = on and (vm.polishWarn and 'warn' or 'ok') or 'muted'
+    if displayText == nil and vm.polishWarn and vm.polishDesc then
+        displayText, tone = vm.polishDesc, 'warn'
     end
     tone = tone or 'status'
     if ui.status ~= displayText or ui.statusTone ~= tone then
@@ -1143,13 +1268,13 @@ local function closeShop()
     shopUI=nil
 end
 
-local function shopButton(ui,ctx,player,win,parent,label,width,cmd)
-    local outer,btn=makeButton(ctx,player,win,label,width,30,function()
+local function shopButton(ui,ctx,player,win,parent,label,width,cmd,height,stylePath,padR)
+    local outer,btn=makeButton(ctx,player,win,label,width,height or 30,function()
         local fn=ui.action
         if fn then fn(cmd) end
-    end)
+    end,stylePath)
     ui.buttons[#ui.buttons+1]=addr(btn)
-    addHChild(parent,outer,0,5,2)
+    addHChild(parent,outer,0,padR ~= nil and padR or 5,2)
     return btn
 end
 
@@ -1173,19 +1298,33 @@ local function buildShopMain(ui,ctx,player,win,root,vm)
     shopButton(ui,ctx,player,win,bar,'购买全部',80,'buyAll')
 end
 
+local function centerShopConfirm(ui)
+    if not ui or not valid(ui.win) then return end
+    local vp = viewportInfo(ui.ctx)
+    local cx = vp and (vp.width * 0.5) or 640
+    local cy = vp and (vp.height * 0.5) or 360
+    pcall(function() ui.win:SetAlignmentInViewport({X=0.5, Y=0.5}) end)
+    setPanelPosition(ui, cx, cy)
+end
+
 local function buildShopConfirm(ui,ctx,player,win,root,vm)
-    ui.confirmText=makeText(ctx,player,vm.confirmText or '',PATH_STYLE_SS,COL.parchment)
-    addVChild(root,ui.confirmText,4,4)
+    ui.confirmText=makeText(ctx,player,vm.confirmText or '',PATH_STYLE_S,COL.parchment)
+    local txtSlot = addVChild(root,ui.confirmText,4,14)
+    pcall(function() if valid(txtSlot) then txtSlot:SetHorizontalAlignment(2) end end)
     local act=spawnWidget('/Script/UMG.HorizontalBox',win)
     act:SetVisibility(VIS_SELF_INVIS)
-    addVChild(root,act,2,0)
-    ui.cancel=shopButton(ui,ctx,player,win,act,'取消',64,'confirmCancel')
-    ui.confirmBtn=shopButton(ui,ctx,player,win,act,'确定',64,'confirmPay')
+    local actSlot = addVChild(root,act,2,0)
+    pcall(function() if valid(actSlot) then actSlot:SetHorizontalAlignment(2) end end)
+    ui.cancel=shopButton(ui,ctx,player,win,act,'取消',92,'confirmCancel',36,PATH_STYLE_S,14)
+    ui.confirmBtn=shopButton(ui,ctx,player,win,act,'确定',92,'confirmPay',36,PATH_STYLE_S,0)
+    centerShopConfirm(ui)
 end
 
 local function createShopUI(ctx,player,vm,kind)
     ensureHooks()
-    local win,root=createToolbarShell(ctx,player,8,5,8,5,DEFAULT_PANEL_X,DEFAULT_PANEL_Y,600,VIS_VISIBLE)
+    local isConfirm = kind == 'confirm'
+    local padH, padV = isConfirm and 22 or 8, isConfirm and 16 or 5
+    local win,root=createToolbarShell(ctx,player,padH,padV,padH,padV,DEFAULT_PANEL_X,DEFAULT_PANEL_Y,600,VIS_VISIBLE)
     local ui={win=win,root=root,ctx=ctx,player=player,playerId=addr(player),buttons={},
         posNorm=parsePosition(vm.position) or shopPosNorm,lastX=DEFAULT_PANEL_X,lastY=DEFAULT_PANEL_Y,
         dragging=nil,visible=true,action=nil,handlers={},kind=kind}
@@ -1194,7 +1333,7 @@ local function createShopUI(ctx,player,vm,kind)
         if p then shopPosNorm=p end
         if ui.onMove then ui.onMove(pos) end
     end
-    if kind=='confirm' then
+    if isConfirm then
         buildShopConfirm(ui,ctx,player,win,root,vm)
     else
         buildShopMain(ui,ctx,player,win,root,vm)
@@ -1236,9 +1375,13 @@ function M.updateShop(ctx,player,vm,action,handlersOrOnMove)
     end
     local ui=shopUI
     ui.ctx,ui.player,ui.action,ui.onMove = ctx,player,action,handlers.onMove
-    syncPanelPosition(ui,vm)
-    if kind=='confirm' then updateShopConfirm(ui,vm)
-    elseif kind=='main' then updateShopMain(ui,vm) end
+    if kind=='confirm' then
+        centerShopConfirm(ui)
+        updateShopConfirm(ui,vm)
+    elseif kind=='main' then
+        syncPanelPosition(ui,vm)
+        updateShopMain(ui,vm)
+    end
 end
 
 local function closeToast()
@@ -1276,11 +1419,23 @@ local function adornmentButton(ui, ctx, player, win, parent, label, width, heigh
     return btn
 end
 
+local ADORNMENT_SHORT_LABELS = {
+    workbench = '凿石：',
+    consumables = '消耗：',
+    facet = '刻面：',
+    sell = '售卖：',
+    buy = '购买：',
+}
+
+local function adornmentLabel(f)
+    return ADORNMENT_SHORT_LABELS[f.key] or ((f.label or f.key) .. '：')
+end
+
 local function buildAdornmentUI(ctx, player, vm, handlers)
     ensureHooks()
     closeAdornment()
     local baseY = DEFAULT_PANEL_Y + 40
-    local win, root = createToolbarShell(ctx, player, 8, 6, 8, 8, DEFAULT_PANEL_X, baseY, 650, VIS_VISIBLE)
+    local win, root = createToolbarShell(ctx, player, 8, 6, 8, 6, DEFAULT_PANEL_X, baseY, 650, VIS_VISIBLE)
     local ui = {
         win = win,
         root = root,
@@ -1296,106 +1451,113 @@ local function buildAdornmentUI(ctx, player, vm, handlers)
         lastX = DEFAULT_PANEL_X,
         lastY = baseY,
         dragging = nil,
+        enabled = vm.enabled ~= false,
         visible = true,
     }
 
     local header = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
+    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 28, nil)
     ui.handleBtn = handleBtn
     addHChild(header, handleBox, 0, 4, 2)
-    addHChild(header, makeText(ctx, player, '饰品套装自动切换', PATH_STYLE_S, COL.gold), 0, 0, 2)
+    addHChild(header, makeText(ctx, player, '饰品自动切换', PATH_STYLE_S, COL.gold), 0, 0, 2)
     addVChild(root, header, 0, 4)
 
+    local controls = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() controls:SetVisibility(VIS_SELF_INVIS) end)
     local tglEnabled, enabledRec = makeToggle(ctx, player, '自动切换', vm.enabled ~= false, function(on)
         local fn = ui.handlers and ui.handlers.onToggleEnabled
         if fn then fn(on) end
     end)
-    ui.tglEnabled, ui.tglEnabledRec = tglEnabled, enabledRec
-    addVChild(root, tglEnabled, 2, 2)
-
-    for _, f in ipairs(vm.functions or {}) do
-        local row = spawnWidget('/Script/UMG.HorizontalBox', win)
-        pcall(function() row:SetVisibility(VIS_SELF_INVIS) end)
-        addHChild(row, makeText(ctx, player, (f.label or f.key) .. '：', PATH_STYLE_SS, COL.parchment), 0, 2, 2)
-        local value = makeText(ctx, player, '', PATH_STYLE_SS, COL.gold)
-        addHChild(row, value, 0, 4, 2)
-        adornmentButton(ui, ctx, player, win, row, '选择', 54, 26, { field = 'onCycle', key = f.key })
-        addVChild(root, row, 0, 2)
-        ui.rows[f.key] = { value = value }
-    end
-
-    local actions = spawnWidget('/Script/UMG.HorizontalBox', win)
-    pcall(function() actions:SetVisibility(VIS_SELF_INVIS) end)
-    local saveBox, btnSave = makeButton(ctx, player, win, '保存', 64, 28, function()
-        local fn = ui.handlers and ui.handlers.onSave
-        if fn then fn() end
-    end)
-    local clearBox, btnClear = makeButton(ctx, player, win, '清空', 64, 28, function()
-        local fn = ui.handlers and ui.handlers.onClear
-        if fn then fn() end
-    end)
-    trackAdornmentButton(ui, btnSave)
-    trackAdornmentButton(ui, btnClear)
-    addHChild(actions, saveBox, 0, 6, 2)
-    addHChild(actions, clearBox, 0, 0, 2)
-    addVChild(root, actions, 2, 2)
-
-    local tglPrompt, promptRec = makeToggle(ctx, player, '切换提示', vm.prompt ~= false, function(on)
+    local tglPrompt, promptRec = makeToggle(ctx, player, '提示', vm.prompt ~= false, function(on)
         local fn = ui.handlers and ui.handlers.onTogglePrompt
         if fn then fn(on) end
     end)
+    local clearBox, btnClear = makeButton(ctx, player, win, '清空', 52, 26, function()
+        local fn = ui.handlers and ui.handlers.onClear
+        if fn then fn() end
+    end)
+    trackAdornmentButton(ui, btnClear)
+    local clearRec = btnCallbacks[addr(btnClear)]
+    if clearRec then clearRec.panel = ui end
+    enabledRec.panel, promptRec.panel = ui, ui
+    ui.tglEnabled, ui.tglEnabledRec = tglEnabled, enabledRec
     ui.tglPrompt, ui.tglPromptRec = tglPrompt, promptRec
-    addVChild(root, tglPrompt, 2, 2)
+    ui.btnClear = btnClear
+    addHChild(controls, tglEnabled, 0, 6, 2)
+    addHChild(controls, tglPrompt, 0, 6, 2)
+    addHChild(controls, clearBox, 0, 0, 2)
+    addVChild(root, controls, 0, 4)
 
-    ui.info = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
+    local rowsBox = spawnWidget('/Script/UMG.VerticalBox', win)
+    pcall(function() rowsBox:SetVisibility(ui.enabled and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    ui.rowsBox = rowsBox
+    local initAssigns = vm.assignments or {}
+    for _, f in ipairs(vm.functions or {}) do
+        local row = spawnWidget('/Script/UMG.HorizontalBox', win)
+        pcall(function() row:SetVisibility(VIS_SELF_INVIS) end)
+        local lblBox = spawnWidget('/Script/UMG.SizeBox', win)
+        pcall(function() lblBox:SetWidthOverride(46) end)
+        pcall(function() lblBox:SetVisibility(VIS_SELF_INVIS) end)
+        pcall(function() lblBox:SetContent(makeText(ctx, player, adornmentLabel(f), PATH_STYLE_SS, COL.parchment)) end)
+        addHChild(row, lblBox, 0, 4, 2)
+        local initName = initAssigns[f.key]
+        local hasVal = type(initName) == 'string' and initName ~= ''
+        local initLabel = hasVal and initName or '未设置'
+        local btn = adornmentButton(ui, ctx, player, win, row, initLabel, 112, 26, { field = 'onCycle', key = f.key })
+        pcall(function() btn:SetSelected(hasVal) end)
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel, rec.inRows = ui, true end
+        addVChild(rowsBox, row, 0, 2)
+        ui.rows[f.key] = { btn = btn, lastLabel = initLabel, lastSelected = hasVal }
+    end
+    addVChild(root, rowsBox, 0, 0)
+
+    ui.info = makeText(ctx, player, '暂无可用方案，请先新建并保存饰品方案', PATH_STYLE_SS, COL.corrupt)
+    pcall(function() ui.info:SetVisibility(VIS_COLLAPSED) end)
     addVChild(root, ui.info, 2, 0)
-    ui.status = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
-    addVChild(root, ui.status, 2, 0)
     return ui
 end
 
 local function updateAdornmentUI(ui, vm)
     local names = vm.names or {}
     local assigns = vm.assignments or {}
-    for _, f in ipairs(vm.functions or {}) do
-        local r = ui.rows[f.key]
-        if r then
-            local name = assigns[f.key]
-            local label = (type(name) == 'string' and name ~= '') and name or '未设置'
-            local col = (type(name) == 'string' and name ~= '') and COL.gold or COL.muted
-            if r.lastLabel ~= label or r.lastColor ~= col then
-                r.lastLabel, r.lastColor = label, col
-                setText(r.value, label, col)
-            end
-        end
-    end
-    if ui.info then
-        local infoText = #names > 0 and ('可用方案：%d 个（点击「选择」切换）'):format(#names)
-            or '暂无可用方案，请先新建并保存饰品方案'
-        local infoCol = #names > 0 and COL.muted or COL.corrupt
-        if ui.lastInfoText ~= infoText or ui.lastInfoCol ~= infoCol then
-            ui.lastInfoText, ui.lastInfoCol = infoText, infoCol
-            setText(ui.info, infoText, infoCol)
-        end
-    end
-    if ui.status then
-        local stText = vm.status or ''
-        local stCol = vm.statusTone == 'ok' and COL.ok or COL.status
-        if ui.lastStatusText ~= stText or ui.lastStatusCol ~= stCol then
-            ui.lastStatusText, ui.lastStatusCol = stText, stCol
-            setText(ui.status, stText, stCol)
-        end
-    end
     local wantEnabled = vm.enabled ~= false
+    if ui.enabled ~= wantEnabled then
+        ui.enabled = wantEnabled
+        pcall(function() ui.rowsBox:SetVisibility(wantEnabled and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    end
     if ui.tglEnabledRec and ui.tglEnabledRec.lastOn ~= wantEnabled then
         ui.tglEnabledRec.lastOn = wantEnabled
         pcall(function() ui.tglEnabled:SetIsOn(wantEnabled, false, false) end)
     end
-    local want = vm.prompt ~= false
-    if ui.tglPromptRec and ui.tglPromptRec.lastOn ~= want then
-        ui.tglPromptRec.lastOn = want
-        pcall(function() ui.tglPrompt:SetIsOn(want, false, false) end)
+    local wantPrompt = vm.prompt ~= false
+    if ui.tglPromptRec and ui.tglPromptRec.lastOn ~= wantPrompt then
+        ui.tglPromptRec.lastOn = wantPrompt
+        pcall(function() ui.tglPrompt:SetIsOn(wantPrompt, false, false) end)
+    end
+    for _, f in ipairs(vm.functions or {}) do
+        local r = ui.rows[f.key]
+        if r and valid(r.btn) then
+            local name = assigns[f.key]
+            local hasVal = type(name) == 'string' and name ~= ''
+            local label = hasVal and name or '未设置'
+            if r.lastLabel ~= label then
+                r.lastLabel = label
+                setButtonLabel(r.btn, label)
+            end
+            if r.lastSelected ~= hasVal then
+                r.lastSelected = hasVal
+                pcall(function() r.btn:SetSelected(hasVal) end)
+            end
+        end
+    end
+    if ui.info then
+        local showEmpty = wantEnabled and #names == 0
+        if ui.showEmptyInfo ~= showEmpty then
+            ui.showEmptyInfo = showEmpty
+            pcall(function() ui.info:SetVisibility(showEmpty and VIS_HIT_INVIS or VIS_COLLAPSED) end)
+        end
     end
 end
 

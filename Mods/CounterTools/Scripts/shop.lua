@@ -294,9 +294,17 @@ end
 local function confirmViewModel(s)
     local p = s.confirmPlan
     if not p then s.screen = 'main'; return end
+    local text = p.totals.text
+    if not p.totals.enough then
+        if p.totals.unreadable then
+            text = text == '无有效币种' and text or (text .. '（无法读取余额）')
+        else
+            text = text .. '（余额不足）'
+        end
+    end
     return {
         screen='confirm',
-        confirmText=p.totals.text,
+        confirmText=text,
         confirmCanPay=p.totals.enough and true or false,
     }
 end

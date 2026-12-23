@@ -232,7 +232,7 @@ check('buy-all blocks insufficient balance and stops after a mid-batch stock cha
     local poor=fixture();poor.money.amount=20
     local confirm=poor:step('buyAll')
     assert(confirm.screen=='confirm' and not confirm.confirmCanPay)
-    assert(confirm.confirmText=='需要 45',confirm.confirmText or '')
+    assert(confirm.confirmText=='需要 45（余额不足）',confirm.confirmText or '')
     local blocked=poor:step('confirmPay')
     assert(blocked.screen=='confirm' and blocked.message==nil and poor.calls==0)
     assert(poor:step('confirmCancel').screen=='main')
@@ -313,4 +313,13 @@ check('success and failure logs include purchases and batches',function()
     end)
     print=old
     assert(ok,err)
+end)
+
+check('buy-all confirm labels unreadable balance without showing payable state',function()
+    local s=fixture()
+    function inventory:GetCurrencyAmount(c,out) out.Value=nil end
+    local confirm=s:step('buyAll')
+    assert(confirm.screen=='confirm' and not confirm.confirmCanPay)
+    assert(confirm.confirmText=='需要 45（无法读取余额）',confirm.confirmText or '')
+    assert(s:step('confirmCancel').screen=='main' and s.calls==0)
 end)

@@ -573,7 +573,7 @@ local tLight = check('native LoadAsset_Blocking flashlight coloring, purchase cl
     for i = 1, 6 do refresh() end
     local wa, wb = a.CurrentVoxelWorld, b.CurrentVoxelWorld
     assert(samples == 12 and wa.mesh.painted and wb.mesh.painted, 'no surface colors')
-    assert(btnLight.DisplayText.TextBlock.text == '关闭照色')
+    assert(btnLight.DisplayText.TextBlock.text == '隐藏照色')
 
     local view=ore(true, 690, false).CurrentVoxelWorld
     function view:GetActorBounds(_,c,h) set(c,vec(690,0,0)); set(h,vec(0.5,0.5,0.5)) end
@@ -620,11 +620,15 @@ local tLight = check('native LoadAsset_Blocking flashlight coloring, purchase cl
     assert(wa.mesh.destroyed and not wb.mesh.destroyed)
     assert(#findVisibleOreTags() == 1, 'bought ore floating tag should be removed')
 
-    -- 再次点击按钮关闭照色
+    -- 再次点击按钮隐藏已有照色，颜色保留可恢复
     t = t + 0.5
     btnLight:click(); refresh()
-    assert(wb.mesh.destroyed)
-    assert(btnLight.DisplayText.TextBlock.text == '表面照色')
+    assert(not wb.mesh.destroyed and not wb.mesh:IsVisible())
+    assert(btnLight.DisplayText.TextBlock.text == '显示照色')
+    btnLight:click(); refresh()
+    assert(wb.mesh:IsVisible() and btnLight.DisplayText.TextBlock.text == '隐藏照色')
+    btnLight:click(); refresh()
+    assert(not wb.mesh:IsVisible())
 
     -- 商人离开：清理全部悬浮标签和信息卡
     desk.GuestOnTable = false; refresh()
@@ -735,48 +739,56 @@ local tNames=check('light alone labels each ore, detector and color lines can be
     assert(a.calls==ca and b.calls==cb and samples==lights+12)
     findButton('一键检测'):click();refresh()
     assert(hasTag('活化:25.0%%') and hasTag('照色:黄色') and hasText(box,'腐化：【有】') and hasText(box,'照色：黄色'))
-    findButton('关闭照色'):click();refresh()
-    assert(hasTag('遗物:') and not hasTag('照色:') and hasText(box,'活化') and not hasText(box,'照色'))
-    assert(counterToggle()._vis==1 and samples==lights+12)
-    findButton('表面照色'):click();for i=1,5 do refresh() end
-    assert(hasTag('照色:红色') and hasText(box,'照色：黄色'),'existing readout did not refresh')
+    findButton('隐藏照色'):click();refresh()
+    assert(not wa.mesh:IsVisible() and not b.CurrentVoxelWorld.mesh:IsVisible(),'hiding left color mesh visible')
+    assert(hasTag('遗物:') and hasTag('照色:黄色') and hasText(box,'活化') and hasText(box,'照色：黄色'),'hiding dropped retained readout')
+    assert(findButton('显示照色') and samples==lights+12)
+    findButton('显示照色'):click();refresh()
+    assert(wa.mesh:IsVisible() and b.CurrentVoxelWorld.mesh:IsVisible(),'showing did not restore cached meshes')
+    assert(findButton('隐藏照色') and samples==lights+12)
 end)
 card['Voxel World Ctl']=a
 local tHide=check('counter visibility survives inspection, world changes and leaving the seat without resampling',function()
     startBatch();setInspect(false)
-    assert(not counterToggle() or counterToggle()._vis==1)
     findButton('表面照色'):click();for i=1,5 do refresh() end
-    local toggle,ma,mb,n=counterToggle(),wa.mesh,b.CurrentVoxelWorld.mesh,samples
-    assert(toggle and toggle.IsOn and toggle._vis~=1,'missing counter visibility toggle')
-    toggle:click();refresh();setInspect(true);refresh()
-    assert(not ma:IsVisible() and not mb:IsVisible() and not toggle.IsOn,'sync made hidden mesh visible')
-    assert(hasTag('照色:红色') and hasText(box,'照色：红色') and findToggle('显示悬浮').IsOn)
+    local ma,mb,n=wa.mesh,b.CurrentVoxelWorld.mesh,samples
+    assert(findButton('隐藏照色'),'missing hide control after coloring')
+    findButton('隐藏照色'):click();refresh()
+    assert(not ma:IsVisible() and not mb:IsVisible(),'hide left color mesh visible')
+    assert(findButton('显示照色'),'button did not switch to show')
+    setInspect(true);refresh()
+    assert(not wa.mesh or not wa.mesh:IsVisible(),'hidden inspection attached a visible layer')
+    assert(hasTag('照色:红色') and hasText(box,'照色：红色') and findToggle('显示悬浮').IsOn,
+        'hiding dropped retained readout')
     currentPawn=obj();refresh();currentPawn=desk;refresh()
-    assert(not toggle.IsOn and not ma:IsVisible() and not mb:IsVisible())
-    toggle:click();refresh()
-    assert(ma:IsVisible() and mb:IsVisible() and ma==wa.mesh and mb==b.CurrentVoxelWorld.mesh)
-    toggle:click();refresh()
+    assert(not ma:IsVisible() and not mb:IsVisible(),'leaving made hidden mesh visible')
+    assert(findButton('显示照色'),'hidden preference lost after leaving')
+    findButton('显示照色'):click();refresh()
+    assert(wa.mesh and wa.mesh:IsVisible() and mb:IsVisible(),'show did not restore meshes')
+    local ma2=wa.mesh
+    findButton('隐藏照色'):click();refresh()
     local view=ore(false,880,false).CurrentVoxelWorld
     a.CurrentVoxelWorld=view;refresh();refresh()
-    assert(not ma:IsVisible() and not view.mesh,'inspection created a visible hidden layer')
-    toggle:click();refresh();assert(view.mesh:IsVisible() and mb:IsVisible())
+    assert(not ma2:IsVisible() and not view.mesh,'world switch attached mesh while hidden')
+    findButton('显示照色'):click();refresh()
+    assert(view.mesh and view.mesh:IsVisible() and mb:IsVisible(),'show did not attach new world')
     a.CurrentVoxelWorld=wa;setInspect(false)
-    assert(wa.mesh:IsVisible() and view.mesh.destroyed and samples==n)
-    findButton('关闭照色'):click();refresh()
-    assert(#findVisibleOreTags()==0 and not hasText(box,'照色') and not wa.mesh:IsVisible() and not mb:IsVisible())
+    assert(wa.mesh and wa.mesh:IsVisible() and view.mesh.destroyed and samples==n,
+        'returning resampled or left old mesh')
+    findButton('隐藏照色'):click();refresh()
+    assert(#findVisibleOreTags()>0 and hasText(box,'照色'),'hiding removed retained readout')
+    desk.GuestOnTable=false;refresh()
 end)
 a.CurrentVoxelWorld=wa
-local tBusy=check('hiding during a batch also hides later completions without cancelling them',function()
+local tBusy=check('cancelling a counter light batch stops pending coloring and keeps detection',function()
     startBatch();setInspect(false)
+    findButton('一键检测'):click();refresh()
     local n=samples
     findButton('表面照色'):click();refresh()
-    local toggle=counterToggle()
-    assert(toggle and toggle.IsOn and toggle._vis~=1 and samples==n+6,'missing progress toggle')
-    toggle:click();for i=1,4 do refresh() end
-    assert(samples==n+12 and not wa.mesh:IsVisible() and not b.CurrentVoxelWorld.mesh:IsVisible())
-    assert(hasTag('照色:黄色') and hasTag('照色:红色') and not toggle.IsOn)
-    toggle:click();refresh()
-    assert(wa.mesh:IsVisible() and b.CurrentVoxelWorld.mesh:IsVisible() and samples==n+12)
+    assert(findButton('取消照色') and samples==n+6,'missing progress cancel control')
+    findButton('取消照色'):click();refresh()
+    assert(samples==n+6 and (not wa.mesh or wa.mesh.destroyed) and (not b.CurrentVoxelWorld.mesh or b.CurrentVoxelWorld.mesh.destroyed),'cancel finished pending light')
+    assert(findButton('表面照色') and hasTag('遗物:'),'cancel removed detection or left busy label')
 end)
 
 -- 两块同尺寸矿石依次买入，第二笔交易和商人离开在同一轮更新内完成。
@@ -850,10 +862,10 @@ local tTaken=check('workbench restores only the selected ore without detection o
     assert(m.destroyed,'mesh remained in storage')
     local w2=take(b,680)
     assert(w2.mesh and w2.mesh.tint==1 and not w2.mesh.destroyed,'wrong shell on B')
-    local toggle=findToggle('显示照色',viewportWidgets[2])
-    assert(toggle and toggle.IsOn)
-    toggle:click();refresh(); assert(w2.mesh.destroyed and Polish.isEnabled())
-    toggle:click();refresh(); assert(not w2.mesh.destroyed and w2.mesh.tint==1)
+    local light=assert(findButton('隐藏照色',viewportWidgets[2]))
+    light:click();refresh(); assert(w2.mesh.destroyed and Polish.isEnabled())
+    local show=assert(findButton('显示照色',viewportWidgets[2]))
+    show:click();refresh(); assert(w2.mesh and not w2.mesh.destroyed and w2.mesh.tint==1 and w2.mesh:IsVisible())
     deposit(b); local w3=take(a,720)
     assert(w2.mesh.destroyed and w3.mesh and w3.mesh.tint==0,'second withdrawal lost A')
     currentPawn=walking; refresh(); assert(w3.mesh.destroyed,'mesh left attached while away')
@@ -871,7 +883,7 @@ local tCut=check('cutting the stone retires only its old shell and keeps histori
     a['Output Data'].TotalVoxelNum=9; refresh()
     assert(w.mesh.destroyed and hasText(box,'遗物：【有】'),'shape changed but shell still attached, or lost readout')
     assert(not hasText(box,'照色'),'cutting left stale colors')
-    deposit(a); w=take(a,750); assert(not w.mesh and findToggle('显示照色',viewportWidgets[2])._vis==1)
+    deposit(a); w=take(a,750); assert(not w.mesh and findButton('表面照色',viewportWidgets[2]))
     deposit(a); w=take(stored,750); pause()
     assert(not w.mesh and not hasText(box,'遗物'),'unscanned stone inherited results')
     deposit(stored); w=take(b,750); assert(w.mesh and w.mesh.tint==1,'A interfered with B')
@@ -884,8 +896,8 @@ local tReused=check('destroyed mine cannot transfer history to an unrelated acto
     local w=take(other,680);pause()
     assert(not hasText(box,'遗物') and not w.mesh,'reused address inherited bought ore')
 end)
-local tSeparate=check('detection, completed lighting and cancelled lighting stay independent',function()
-    local function single(tool,cancel)
+local tSeparate=check('detection, completed lighting and hidden lighting stay independent',function()
+    local function single(tool,hide)
         local o=ore(true,350,false)
         o['Output Data'].TotalVoxelNum=12
         function desk.VoxelWorldCtlsArrayss:Find()
@@ -893,8 +905,12 @@ local tSeparate=check('detection, completed lighting and cancelled lighting stay
         end
         desk.GuestOnTable,currentPawn=true,desk
         desk.InspectedOre=nil; card['Voxel World Ctl']=o
-        refresh();findButton(tool):click();pause()
-        if cancel then findButton('关闭照色'):click();refresh() end
+        refresh();findButton(tool):click()
+        pause()
+        if hide then
+            local hb=assert(findButton('隐藏照色'),'missing hide control after coloring')
+            hb:click();refresh()
+        end
         local calls,readings=o.calls,samples
         deposit(o);desk.GuestOnTable=false;refresh()
         local w=take(o,680);pause()
@@ -906,7 +922,7 @@ local tSeparate=check('detection, completed lighting and cancelled lighting stay
     read,mesh=single('表面照色')
     assert(not read and mesh and mesh.painted,'light-only record was lost or invented detector data')
     read,mesh=single('表面照色',true)
-    assert(not read and not mesh,'explicitly discarded light returned')
+    assert(not read and mesh and mesh.painted,'hidden light did not persist cached colors')
 end)
 local tFlag=check('storage takes precedence over an old merchandise flag',function()
     local o=ore(true,350,false)
@@ -940,33 +956,45 @@ local tHiddenBuy=check('hidden light-only purchase remembers the name and mesh a
     local old,n=o.CurrentVoxelWorld.mesh,samples
     assert(#findVisibleOreTags()==0 and hasText(box,'照色：黄色') and not hasText(box,'遗物'))
     pin:click();refresh();assert(hasTag('照色:黄色'))
-    counterToggle():click();refresh();assert(not old:IsVisible())
+    findButton('隐藏照色'):click();refresh();assert(not old:IsVisible())
     workbench.OreStorage['WBP Storage Click Ore']=card
     deposit(o);desk.GuestOnTable=false;currentPawn=walking;pause()
     assert(old.destroyed and not hasText(box,'照色') and not hasText(box,'遗物'))
     workbench.OreStorage['WBP Storage Click Ore']=nil
     local w=take(o,650);pause()
     assert(w.mesh:IsVisible() and w.mesh.tint==1 and hasText(box,'照色：黄色') and not hasText(box,'遗物'))
-    local toggle=findToggle('显示照色',viewportWidgets[2])
-    toggle:click();pause();assert(not w.mesh:IsVisible() and hasText(box,'照色：黄色'))
-    toggle:click();pause();assert(w.mesh:IsVisible() and o.calls==0 and samples==n)
-    o['Output Data'].TotalVoxelNum=6;refresh();assert(not hasText(box,'照色') and w.mesh.destroyed)
+    findButton('隐藏照色',viewportWidgets[2]):click();pause()
+    assert((not w.mesh or not w.mesh:IsVisible()) and hasText(box,'照色：黄色'))
+    findButton('显示照色',viewportWidgets[2]):click();pause()
+    assert(w.mesh:IsVisible() and o.calls==0 and samples==n)
+    o['Output Data'].TotalVoxelNum=6;refresh();assert(not hasText(box,'照色') and (not w.mesh or w.mesh.destroyed))
 end)
-local tToggle=check('workbench control can hide and restore a cached surface independently of polish',function()
+local tToggle=check('workbench settings row stays inert while collapsed and opens on demand',function()
     local panel=require('panel')
     panel.destroyAll()
-    createdToggles={}
-    local chosen
-    local function draw(on)
-        panel.updateWorkbench(workbench,player,false,function() end,on,function(v) chosen=v end)
-    end
-    draw(true)
-    local tgl=findToggle('显示照色')
-    assert(tgl and tgl.IsOn and tgl._vis~=1,'missing workbench light toggle')
-    tgl:click(); panel.pollInputs(); assert(chosen==false and Polish.isEnabled())
-    draw(nil); assert(tgl._vis==1)
-    draw(false); assert(not tgl.IsOn and tgl._vis~=1)
-    tgl:click(); panel.pollInputs(); assert(chosen==true and Polish.isEnabled())
+    local oldButtons,oldToggles,oldViews=createdButtons,createdToggles,viewportWidgets
+    createdButtons,createdToggles,viewportWidgets={},{},{}
+    local opened,last,autoCalls=0,nil,0
+    local vm={polishEnabled=true,coatOn=true,lightBusy=false,showTags=true,autoInspect=false,settingsOpen=false,statusText=nil}
+    local h={onToggleSettings=function(open) opened=opened+1;last=open end,
+        onToggleAutoInspect=function() autoCalls=autoCalls+1 end}
+    panel.updateWorkbench(workbench,player,vm,h)
+    local win=viewportWidgets[1]
+    local auto=assert(findToggle('自动检测',win))
+    local settingsRow=auto:GetParent()
+    assert(settingsRow._vis==1,'settings row should start collapsed')
+    auto.IsOn=true;panel.pollInputs()
+    assert(autoCalls==0,'collapsed settings fired a toggle')
+    auto.IsOn=false;panel.pollInputs()
+    findButton('设置',win):click()
+    assert(opened==1 and last==true and settingsRow._vis==4,'settings row did not open')
+    auto.IsOn=true;panel.pollInputs()
+    assert(autoCalls==1,'opened settings toggle did not fire')
+    t=t+1
+    findButton('设置',win):click()
+    assert(opened==2 and last==false and settingsRow._vis==1,'settings row did not close')
+    panel.destroyAll()
+    createdButtons,createdToggles,viewportWidgets=oldButtons,oldToggles,oldViews
 end)
 local tBenchTools=check('workbench panel supports independent detection, surface coloring, hide/show and re-light after cut',function()
     local panel=require('panel')
@@ -991,6 +1019,7 @@ local tBenchTools=check('workbench panel supports independent detection, surface
     assert(#findVisibleOreTags()==1,'workbench floating tag missing after inspect')
 
     -- 工作台显示悬浮开关即时显隐，且与柜台独立不共享
+    findButton('设置',viewportWidgets[1]):click()
     local tglTags=findToggle('显示悬浮',viewportWidgets[1])
     assert(tglTags and tglTags.IsOn,'workbench show-tags toggle missing')
     tglTags:click(); pause(); assert(#findVisibleOreTags()==0,'workbench show-tags OFF must hide immediately')
@@ -1005,26 +1034,29 @@ local tBenchTools=check('workbench panel supports independent detection, surface
     assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible(),'workbench ore not lit')
     assert(hasText(box,'照色：红色') and hasText(box,'遗物：【有】'),'workbench color readout missing')
 
-    -- 工作台显示照色开关隐藏/恢复
-    local tgl=findToggle('显示照色')
-    assert(tgl and tgl.IsOn and tgl._vis~=1,'workbench show-coat toggle missing')
-    tgl:click(); pause(); assert(o.CurrentVoxelWorld.mesh.destroyed or not o.CurrentVoxelWorld.mesh:IsVisible())
-    tgl:click(); pause(); assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible())
+    -- 工作台照色按钮隐藏/显示缓存外壳
+    local hide=assert(findButton('隐藏照色',viewportWidgets[1]),'workbench hide-coat button missing')
+    hide:click(); pause(); assert(not o.CurrentVoxelWorld.mesh or not o.CurrentVoxelWorld.mesh:IsVisible())
+    assert(findButton('显示照色',viewportWidgets[1]) and hasText(box,'照色：红色'))
+    findButton('显示照色',viewportWidgets[1]):click(); pause()
+    assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible())
 
     -- 切割改变体素数后旧照色自动清除，可重新照色
     o['Output Data'].TotalVoxelNum=7
     refresh()
-    assert(o.CurrentVoxelWorld.mesh.destroyed and not hasText(box,'照色'),'cut did not clear old coat')
+    assert((not o.CurrentVoxelWorld.mesh or o.CurrentVoxelWorld.mesh.destroyed) and not hasText(box,'照色'),'cut did not clear old coat')
     assert(hasText(box,'遗物：【有】'),'detection readout must survive cut')
 
-    -- 重新照色并点击关闭照色
-    btnLight:click()
+    -- 重新照色并隐藏
+    findButton('表面照色',viewportWidgets[1]):click()
     for _=1,60 do t=t+0.02; ticks[1]() end
     pause()
     assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible(),'re-light after cut failed')
-    btnLight:click(); pause()
-    assert(o.CurrentVoxelWorld.mesh.destroyed and not hasText(box,'照色'),'close light on bench failed')
-    assert(hasText(box,'遗物：【有】'),'detection readout lost after closing light')
+    findButton('隐藏照色',viewportWidgets[1]):click(); pause()
+    assert(not o.CurrentVoxelWorld.mesh or not o.CurrentVoxelWorld.mesh:IsVisible(),'hide light on bench failed')
+    assert(hasText(box,'照色') and hasText(box,'遗物：【有】'),'hide dropped retained readout')
+    findButton('显示照色',viewportWidgets[1]):click(); pause()
+    assert(o.CurrentVoxelWorld.mesh and o.CurrentVoxelWorld.mesh:IsVisible(),'show cached bench coat failed')
     -- 模拟工作台连续凿石 10 秒（信息卡关闭、矿石不断重算并减少体素）：必须保持 0 次 FindAllOf 全量扫描，避免卡顿
     workbench['WBP Info Click Ore']=nil
     local origFindAll, findAllCalls = FindAllOf, 0
@@ -1042,31 +1074,32 @@ local tBenchTools=check('workbench panel supports independent detection, surface
 end)
 local tPreference=check('bench visibility survives withdrawal, a cut, re-light and a cleared shell',function()
     local first,second=ore(false,440,false),ore(false,200,false)
-    local light=findButton('表面照色')
-    local toggle=findToggle('显示照色',viewportWidgets[1])
     for _,o in ipairs({first,second}) do
         o['Output Data'].TotalVoxelNum=12
-        take(o,200); light:click(); pause()
+        take(o,200); findButton('表面照色',viewportWidgets[1]):click(); pause()
         assert(o.CurrentVoxelWorld.mesh:IsVisible())
+        assert(findButton('隐藏照色',viewportWidgets[1]))
         if o==first then deposit(o) end
     end
-    toggle:click(); pause()
+    findButton('隐藏照色',viewportWidgets[1]):click(); pause()
+    assert(loadfile('memory/settings.lua')().benchCoatVisible==false)
     local old=samples
     deposit(second); workbench.CurrentVoxelWorldCtl=nil; refresh()
     local w=take(first,480); pause()
-    assert(not toggle.IsOn and not w.mesh,'withdrawal forced visible shell')
+    assert(not w.mesh,'hidden shell appeared after withdrawal')
     assert(samples==old and hasText(box,'照色：黄色'),'hidden shell lost its name or was sampled again')
-    toggle:click(); pause(); assert(w.mesh:IsVisible() and samples==old)
-    toggle:click(); pause()
+    findButton('显示照色',viewportWidgets[1]):click(); pause()
+    assert(w.mesh and w.mesh:IsVisible() and samples==old,'show did not restore cached shell')
+    findButton('隐藏照色',viewportWidgets[1]):click(); pause()
     first['Output Data'].TotalVoxelNum=8; refresh()
-    assert(not hasText(box,'照色'))
-    local previous=w.mesh
-    light:click(); pause()
-    assert(w.mesh==previous and not toggle.IsOn and hasText(box,'照色：红色'),'re-light flashed a visible mesh')
-    light:click(); pause(); assert(not hasText(box,'照色'))
+    assert(not hasText(box,'照色'),'cut did not clear cached colors')
+    findButton('表面照色',viewportWidgets[1]):click()
+    for _=1,60 do t=t+0.02; ticks[1]() end
+    pause()
+    assert(w.mesh and w.mesh:IsVisible() and hasText(box,'照色：红色'),'re-light did not paint and show after cut')
+    assert(loadfile('memory/settings.lua')().benchCoatVisible==true,'re-light did not restore visibility preference')
     deposit(first); w=take(second,500); pause()
-    assert(not toggle.IsOn and not w.mesh and hasText(box,'照色：黄色'),'closing one shell changed the bench preference')
-    assert(loadfile('memory/settings.lua')().benchCoatVisible==false)
+    assert(w.mesh and w.mesh:IsVisible() and hasText(box,'照色：黄色'),'switching shells lost visibility')
 end)
 local tSettings=check('independent panel positions and false preferences round-trip together',function()
     local panel=require('panel')
@@ -1074,24 +1107,34 @@ local tSettings=check('independent panel positions and false preferences round-t
     local updateC,updateB=panel.updateCounter,panel.updateWorkbench
     function panel.updateCounter(ctx,p,vm,h) counterView,onCounter=vm,h;updateC(ctx,p,vm,h) end
     function panel.updateWorkbench(ctx,p,vm,h) benchView,onBench=vm,h;updateB(ctx,p,vm,h) end
-    currentPawn=desk; refresh(); onCounter.onMove({x=0,y=0.75})
+    currentPawn=desk; refresh(); onCounter.onMove({x=0,y=0.75}); onCounter.onToggleAutoInspect(true)
     currentPawn=workbench; refresh(); onBench.onMove({x=0.625,y=1})
-    onBench.onTogglePin(false)
+    onBench.onTogglePin(false); onBench.onToggleAutoInspect(true); onBench.onToggleSettings(true)
+    local o=ore(false,200,false); o['Output Data'].TotalVoxelNum=12
+    local w=take(o,200); onBench.onToggleLight(); pause()
+    assert(w.mesh and w.mesh:IsVisible())
+    onBench.onToggleLight(); pause()
     local saved=loadfile('memory/settings.lua')()
-    assert(saved.showCounterTags and saved.showBenchTags==false and saved.benchCoatVisible==false)
+    assert(saved.showCounterTags and saved.showBenchTags==false and saved.benchCoatVisible==false,('saved flags wrong: cout=%s bench=%s coat=%s'):format(tostring(saved.showCounterTags),tostring(saved.showBenchTags),tostring(saved.benchCoatVisible)))
+    assert(saved.autoInspectCounter==true and saved.autoInspectBench==true and saved.benchSettingsOpen==true)
     assert(saved.counterPosition.x==0 and saved.benchPosition.y==1)
     panel.destroyAll(); ticks={}; createdButtons,createdToggles,viewportWidgets={},{},{}
     package.loaded.main=nil; require('main')
     currentPawn=desk; refresh()
-    assert(counterView.position.x==0 and counterView.position.y==0.75 and counterView.showTags)
+    assert(counterView.position.x==0 and counterView.position.y==0.75 and counterView.showTags and counterView.autoInspect)
     currentPawn=workbench; refresh()
     assert(benchView.position.x==0.625 and benchView.position.y==1 and not benchView.showTags)
-    local o=ore(false,200,false); o['Output Data'].TotalVoxelNum=12
-    local w=take(o,200); onBench.onToggleLight(); pause()
-    assert(benchView.coatOn==false and not w.mesh,'reload did not preserve hidden bench lighting')
-    onBench.onToggleCoat(true)
+    assert(benchView.autoInspect and benchView.settingsOpen,'bench preference flags not restored')
+    local o2=ore(false,240,false); o2['Output Data'].TotalVoxelNum=12
+    local w2=take(o2,200); onBench.onToggleLight()
+    for _=1,60 do t=t+0.02; ticks[1]() end
+    pause()
+    assert(w2.mesh and w2.mesh:IsVisible(),'starting light after reload stayed hidden')
     saved=loadfile('memory/settings.lua')()
     assert(saved.benchCoatVisible and not saved.showBenchTags and saved.counterPosition.y==0.75 and saved.benchPosition.x==0.625)
+    onCounter.onToggleAutoInspect(false)
+    onBench.onToggleAutoInspect(false)
+    onBench.onToggleSettings(false)
     panel.updateCounter,panel.updateWorkbench=updateC,updateB
 end)
 assert(tPreference and tSettings)
@@ -1354,7 +1397,7 @@ local tHints=check('disabled tool buttons explain why and detection lists owned 
     t=t+2;own({relic=true});refresh()
     assert(not hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint did not follow purchase')
     findButton('一键检测',win):click();refresh()
-    assert(hasText(win,'已检测 1 块（遗物）'),'missing detector channel scope')
+    assert(hasText(win,'已检 1 块：遗物 1'),'missing detector channel summary')
     local realGet=api.GetNumOfItem
     function api:GetNumOfItem() error('mock inventory read failure',0) end
     local cap,oldPrint={},print
@@ -1381,8 +1424,12 @@ local tStale=check('cutting marks historical detection as before-cut and re-dete
     workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
     currentPawn=workbench;refresh()
     local win=viewportWidgets[1]
-    local tags=findToggle('显示悬浮',win);local changedTags=false
-    if tags and not tags.IsOn then tags:click();refresh();changedTags=true end
+    local tags=findToggle('显示悬浮',win);local changedTags,openedSettings=false,false
+    if tags and not tags.IsOn then
+        findButton('设置',win):click();refresh();openedSettings=true
+        tags:click();refresh();changedTags=true
+        assert(tags.IsOn,'workbench show-tags toggle did not turn on')
+    end
     findButton('一键检测',win):click();pause()
     assert(hasText(box,'遗物：【有】') and not hasText(box,'切割前读数'),'initial detection readout wrong')
     local shown=false
@@ -1396,6 +1443,7 @@ local tStale=check('cutting marks historical detection as before-cut and re-dete
     findButton('一键检测',win):click();pause()
     assert(not hasText(box,'切割前读数') and not hasTag('切割前读数'),'re-detection did not clear stale mark')
     if changedTags then findToggle('显示悬浮',viewportWidgets[1]):click();refresh() end
+    if openedSettings then findButton('设置',win):click();refresh() end
     currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;desk.GuestOnTable=false;refresh()
 end)
 local tBlocked=check('loupe names the exact open window that blocks automatic identification',function()
@@ -1423,20 +1471,21 @@ local tDiag=check('successful scans and manual checks after them do not spam dia
     print=old;desk.GuestOnTable=false;refresh()
     assert(o.discovered and #output==0,'unexpected diagnostic output after successful scan')
 end)
-assert(check('workbench shares one status line between hints, messages and polish description',function()
+assert(check('workbench shares one status line between hints and messages',function()
     newPanels();own({})
     local o=gemstone();o.AsGood=false
     workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
     currentPawn=workbench;refresh()
     local win=viewportWidgets[1]
     assert(not findToggle('抛光石全抛',win),'polish toggle should be removed')
-    assert(hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint was obscured by polish line')
+    assert(hasText(win,'未拥有检测工具') and hasText(win,'未拥有手电'),'hint was obscured by status line')
     own({relic=true,corruption=true,activation=true,light=true});t=t+2;refresh()
-    assert(not hasText(win,'未拥有检测工具') and hasText(win,'全抛'),'polish description missing after hint cleared')
+    assert(not hasText(win,'未拥有检测工具') and not hasText(win,'未拥有手电'),'hint did not clear')
+    assert(not hasText(win,'全抛'),'idle status should stay hidden')
     findButton('一键检测',win):click();pause()
     assert(hasText(win,'检测：'),'detect message missing')
     t=t+9;refresh()
-    assert(hasText(win,'全抛'),'polish description did not return after message expired')
+    assert(not hasText(win,'检测：'),'detect message did not expire')
     currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;desk.GuestOnTable=false;refresh()
 end))
 local tPreview=check('buying or cancelling a prepared stone cannot trigger a later discovery',function()
@@ -1526,13 +1575,12 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     local o=ore(true,250,false)
     offer(o)
     findButton('表面照色',viewportWidgets[1]):click();pause()
-    local coat=counterToggle()
-    if coat.IsOn then coat:click();refresh() end
+    findButton('隐藏照色',viewportWidgets[1]):click();refresh()
     currentPawn=workbench;workbench.CurrentVoxelWorldCtl=nil;refresh()
     assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on without a toggle')
-    local precision=findToggle('精密小凿自动停止')
-    local chain=findToggle('同矿续凿');assert(chain and not chain.IsOn,'same-ore chain should default off')
-    local drill=findToggle('手钻精密操作');assert(drill and not drill.IsOn,'single drill should default off')
+    local precision=findToggle('小凿自动停')
+    local chain=findToggle('同矿续');assert(chain and not chain.IsOn,'same-ore chain should default off')
+    local drill=findToggle('手钻单发');assert(drill and not drill.IsOn,'single drill should default off')
     chain:click();refresh()
     drill:click();refresh()
     assert(precision and precision.IsOn,'precision should initially be on')
@@ -1544,21 +1592,20 @@ local tPersistent=check('all toolbar preferences survive a restart without start
     restart();local nextOre=ore(false,360,false);offer(nextOre)
     assert(samples==before and not nextOre.CurrentVoxelWorld.mesh and nextOre.calls==0)
     findButton('表面照色',viewportWidgets[1]):click();pause()
-    assert(not counterToggle().IsOn and not nextOre.CurrentVoxelWorld.mesh,'counter forced visible after restart')
-    counterToggle():click();refresh()
-    assert(nextOre.CurrentVoxelWorld.mesh:IsVisible())
+    assert(nextOre.CurrentVoxelWorld.mesh and nextOre.CurrentVoxelWorld.mesh:IsVisible(),'starting coloring stayed hidden after restart')
+    assert(findButton('隐藏照色',viewportWidgets[1]))
     currentPawn=workbench;refresh()
     assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on after restart')
-    drill=findToggle('手钻精密操作');assert(drill.IsOn,'single drill did not restore')
+    drill=findToggle('手钻单发');assert(drill.IsOn,'single drill did not restore')
     drill:click();refresh()
-    chain=findToggle('同矿续凿');assert(chain.IsOn,'same-ore chain did not restore')
+    chain=findToggle('同矿续');assert(chain.IsOn,'same-ore chain did not restore')
     chain:click();refresh()
-    precision=findToggle('精密小凿自动停止');assert(not precision.IsOn,'disabled precision was lost')
+    precision=findToggle('小凿自动停');assert(not precision.IsOn,'disabled precision was lost')
     precision:click();refresh()
     restart();refresh()
-    assert(not findToggle('手钻精密操作').IsOn,'single drill did not stay off')
-    assert(not findToggle('同矿续凿').IsOn,'disabled same-ore chain was lost')
-    assert(findToggle('精密小凿自动停止').IsOn,'enabled precision was lost')
+    assert(not findToggle('手钻单发').IsOn,'single drill did not stay off')
+    assert(not findToggle('同矿续').IsOn,'disabled same-ore chain was lost')
+    assert(findToggle('小凿自动停').IsOn,'enabled precision was lost')
     assert(Polish.isEnabled() and not findToggle('抛光石全抛'),'polish should always be on after restart')
     assert(loadfile('memory/settings.lua')().counterCoatVisible==true)
 end)
@@ -1619,7 +1666,7 @@ local tPrecision=check('workbench tick releases a precision stop on toggle off, 
     local o=gemstone();local w=o.CurrentVoxelWorld
     o.AsGood=false;workbench.CurrentVoxelWorldCtl=o
     currentPawn=workbench;refresh()
-    local sw=findToggle('精密小凿自动停止');assert(sw and sw.IsOn)
+    local sw=findToggle('小凿自动停');assert(sw and sw.IsOn)
     local target=obj({CT_TargetX=0,CT_TargetY=0,CT_TargetZ=0,CT_TargetBusy=0,ticking=true})
     function target:HasPrecisionTarget() return true end
     function target:IsComponentTickEnabled() return self.ticking end
@@ -1656,7 +1703,7 @@ assert(check('workbench chain toggle continues same ore and stops on a different
     local o=gemstone();local w=o.CurrentVoxelWorld
     o.AsGood=false;workbench.CurrentVoxelWorldCtl=o
     currentPawn=workbench;refresh()
-    local chain=findToggle('同矿续凿');assert(chain and not chain.IsOn)
+    local chain=findToggle('同矿续');assert(chain and not chain.IsOn)
     chain:click();refresh()
     local target=obj({CT_TargetX=0,CT_TargetY=0,CT_TargetZ=0,CT_TargetBusy=0,ticking=true})
     function target:HasPrecisionTarget() return true end
@@ -1703,8 +1750,8 @@ end))
 assert(check('workbench drill alone rearms on quick release and permits continuous use after toggle off',function()
     newPanels();currentPawn=workbench;refresh()
     local h=mockHandling
-    local drill=findToggle('手钻精密操作')
-    local chisel=findToggle('精密小凿自动停止')
+    local drill=findToggle('手钻单发')
+    local chisel=findToggle('小凿自动停')
     assert(chisel.IsOn and not drill.IsOn)
     chisel:click();refresh();drill:click();refresh()
     h.tool=obj({GetFullName=function() return 'BP_Tool_Chisel_HandDrill_C /Game/Test' end})

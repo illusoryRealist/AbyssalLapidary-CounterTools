@@ -242,11 +242,12 @@ local function resetAll()
 end
 
 local function makeHandlers()
-    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, chain = 0, move = 0}, moves = {}}
+    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, chain = 0, autoInspect = 0, settings = 0, move = 0}, moves = {}}
     h.onInspect = function() h.calls.inspect = h.calls.inspect + 1 end
     h.onToggleLight = function() h.calls.light = h.calls.light + 1 end
     h.onTogglePin = function() h.calls.pin = h.calls.pin + 1 end
-    h.onToggleCoat = function() h.calls.coat = h.calls.coat + 1 end
+    h.onToggleAutoInspect = function() h.calls.autoInspect = h.calls.autoInspect + 1 end
+    h.onToggleSettings = function() h.calls.settings = h.calls.settings + 1 end
     h.onLoupe = function() h.calls.loupe = h.calls.loupe + 1 end
     h.onTogglePrecisionChain = function() h.calls.chain = h.calls.chain + 1 end
     h.onMove = function(pos)
@@ -258,7 +259,7 @@ end
 
 local function counterVM(over)
     local vm = {lit = false, coatOn = true, lightBusy = false, showTags = true, pinInfo = true,
-        statusText = nil, position = nil, loupeBusy = false}
+        statusText = nil, position = nil, loupeBusy = false, autoInspect = false}
     for k, v in pairs(over or {}) do vm[k] = v end
     return vm
 end
@@ -266,7 +267,8 @@ end
 local function workbenchVM(over)
     local vm = {polishEnabled = false, polishDesc = nil, polishWarn = false, coatOn = true, lightBusy = false,
         showTags = true, pinInfo = true, statusText = nil, position = nil, loupeBusy = false,
-        precisionEnabled = false, precisionChainEnabled = false, drillEnabled = false}
+        precisionEnabled = false, precisionChainEnabled = false, drillEnabled = false,
+        autoInspect = false, settingsOpen = false}
     for k, v in pairs(over or {}) do vm[k] = v end
     return vm
 end
@@ -298,15 +300,16 @@ check('both toolbars keep existing controls, add handle/loupe and start below ti
     assert(handle and handle._vis ~= 1, 'counter drag handle missing or hidden')
     assert(findButton('放大镜', counterWin), 'counter loupe button missing')
     assert(findButton('一键检测', counterWin) and findButton('表面照色', counterWin), 'counter tool buttons lost')
-    assert(findToggle('显示悬浮', counterWin) and findToggle('显示照色', counterWin), 'counter toggles lost')
+    assert(findToggle('显示悬浮', counterWin) and findToggle('自动检测', counterWin), 'counter toggles lost')
+    assert(not findToggle('显示照色', counterWin), 'removed counter color toggle still present')
 
     local h2 = makeHandlers()
     panel.updateWorkbench(ctx, player, workbenchVM(), h2)
     local benchWin = viewportWidgets[2]
     assert(benchWin and benchWin._pos.X == 24 and benchWin._pos.Y == 140, 'workbench default is not shifted down')
     assert(findButton('≡', benchWin) and findButton('放大镜', benchWin), 'workbench handle/loupe missing')
-    assert(findButton('一键检测', benchWin) and findButton('关闭照色', benchWin), 'workbench tool buttons lost')
-    assert(findToggle('显示悬浮', benchWin) and not findToggle('抛光石全抛', benchWin), 'workbench toggles lost or polish toggle still present')
+    assert(findButton('一键检测', benchWin) and findButton('隐藏照色', benchWin) and findButton('设置', benchWin), 'workbench tool buttons lost')
+    assert(findToggle('显示悬浮', benchWin) and findToggle('自动检测', benchWin) and not findToggle('抛光石全抛', benchWin) and not findToggle('显示照色', benchWin), 'workbench toggles lost or obsolete toggle present')
     assert(counterWin ~= benchWin and findButton('≡', counterWin) ~= findButton('≡', benchWin), 'panels share widgets')
 end)
 
@@ -585,7 +588,7 @@ local function reloadToolbar(update, vm)
         assert(win and win~=old and win:IsInViewport() and win._vis==0,'no replacement window')
         assert(near(win._pos.X,580*vm.position.x) and near(win._pos.Y,560*vm.position.y),'lost saved location')
         assert(findToggle('显示悬浮',win).IsOn==vm.showTags)
-        assert(findToggle('显示照色',win).IsOn==vm.coatOn)
+        assert(findButton('显示照色',win),'coat button state did not restore')
         assert(not findToggle('抛光石全抛',win),'polish toggle should be removed')
         update(ctx,player,vm,h)
         assert(#viewportWidgets==1 and viewportWidgets[1]==win,'duplicate window')
@@ -617,6 +620,8 @@ check('a removed but still valid toolbar is replaced without retaining old callb
         click(stale)
         assert(h.calls.inspect==0 and h.calls.pin==0,'old callback survived')
         click(findButton('一键检测',win))
+        local openSettings=findButton('设置',win)
+        if openSettings then click(openSettings) end
         findToggle('显示悬浮',win).IsOn=false
         panel.pollInputs()
         assert(h.calls.inspect==1 and h.calls.pin==1,'replacement handlers failed')
@@ -655,16 +660,16 @@ check('precision is a separate workbench toggle and stays wired after a load',fu
     h.onTogglePrecision=function(on) calls=calls+1;enabled=on end
     local vm=workbenchVM({precisionEnabled=true})
     panel.updateCounter(ctx,player,counterVM(),h)
-    assert(not findToggle('精密小凿自动停止',viewportWidgets[1]))
+    assert(not findToggle('小凿自动停',viewportWidgets[1]))
     panel.updateWorkbench(ctx,player,vm,h)
     local old=viewportWidgets[2]
-    local sw=findToggle('精密小凿自动停止',old)
+    local sw=findToggle('小凿自动停',old)
     assert(sw and sw.IsOn and not findToggle('抛光石全抛',old),'missing precision toggle or polish toggle still present')
     sw.IsOn=false;panel.pollInputs();vm.precisionEnabled=false
     assert(calls==1 and enabled==false and h.calls.move==0)
     old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
     panel.updateWorkbench(ctx,player,vm,h)
-    local fresh=findToggle('精密小凿自动停止',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    local fresh=findToggle('小凿自动停',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
 end)
 check('same-ore chain is a separate workbench toggle and stays wired after reload',function()
@@ -674,16 +679,16 @@ check('same-ore chain is a separate workbench toggle and stays wired after reloa
     h.onTogglePrecisionChain=function(on) calls=calls+1;enabled=on end
     local vm=workbenchVM({precisionChainEnabled=true})
     panel.updateCounter(ctx,player,counterVM(),h)
-    assert(not findToggle('同矿续凿',viewportWidgets[1]))
+    assert(not findToggle('同矿续',viewportWidgets[1]))
     panel.updateWorkbench(ctx,player,vm,h)
     local old=viewportWidgets[2]
-    local sw=findToggle('同矿续凿',old)
+    local sw=findToggle('同矿续',old)
     assert(sw and sw.IsOn,'missing same-ore chain toggle')
     sw.IsOn=false;panel.pollInputs();vm.precisionChainEnabled=false
     assert(calls==1 and enabled==false,'chain toggle handler not wired')
     old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
     panel.updateWorkbench(ctx,player,vm,h)
-    local fresh=findToggle('同矿续凿',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    local fresh=findToggle('同矿续',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2 and enabled)
 end)
 check('single drill stays independent on the workbench after reload',function()
@@ -693,14 +698,14 @@ check('single drill stays independent on the workbench after reload',function()
     h.onToggleDrill=function(on) calls=calls+1 end
     local vm=workbenchVM({precisionEnabled=false,drillEnabled=true})
     panel.updateCounter(ctx,player,counterVM(),h)
-    assert(not findToggle('手钻精密操作',viewportWidgets[1]))
+    assert(not findToggle('手钻单发',viewportWidgets[1]))
     panel.updateWorkbench(ctx,player,vm,h)
     local old=viewportWidgets[2]
-    local sw=findToggle('手钻精密操作',old);assert(sw and sw.IsOn,'missing drill toggle')
+    local sw=findToggle('手钻单发',old);assert(sw and sw.IsOn,'missing drill toggle')
     sw.IsOn=false;panel.pollInputs();vm.drillEnabled=false
     old:RemoveFromParent();old.destroyed=true;sw.destroyed=true
     panel.updateWorkbench(ctx,player,vm,h)
-    local fresh=findToggle('手钻精密操作',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
+    local fresh=findToggle('手钻单发',viewportWidgets[2]);assert(fresh and not fresh.IsOn)
     fresh.IsOn=true;panel.pollInputs();assert(calls==2)
 end)
 check('light progress buttons show cancel while sampling on both stations', function()
@@ -717,46 +722,70 @@ check('light progress buttons show cancel while sampling on both stations', func
     assert(findButton('取消照色', benchWin), 'workbench busy light label missing')
     panel.updateCounter(ctx, player, counterVM({lit = true, lightBusy = false, coatOn = true}), h)
     panel.updateWorkbench(ctx, player, workbenchVM({lightBusy = false, coatOn = true}), h)
-    assert(findButton('关闭照色', win) and findButton('关闭照色', benchWin), 'idle coat labels did not restore')
+    assert(findButton('隐藏照色', win) and findButton('隐藏照色', benchWin), 'idle coat labels did not restore')
     click(cancelCounter)
     assert(h.calls.light == 1, 'cancel label did not trigger light action')
 end)
-check('workbench uses two compact rows and shares one status line', function()
+check('workbench uses compact action, tool and collapsible settings rows', function()
     resetAll()
     local ctx, player = obj(), obj()
     local h = makeHandlers()
     panel.updateCounter(ctx, player, counterVM(), h)
-    local vm = workbenchVM({polishEnabled = true, polishDesc = '全抛完成（6 个区域）', polishWarn = false,
-        precisionEnabled = true, drillEnabled = false})
+    local vm = workbenchVM({polishDesc = '全抛完成（6 个区域）', polishWarn = false, precisionEnabled = true})
     vm.coatOn = nil
     panel.updateWorkbench(ctx, player, vm, h)
     local win = viewportWidgets[2]
     local root = win.NamedSlot._content
-    local actionRow, toolsRow = root._children[1], root._children[2]
-    assert(#actionRow._children == 5, 'first workbench row should have handle, three actions and tag toggle')
-    assert(#toolsRow._children == 4, 'second workbench row should have precision, chain, drill and coat toggles')
-    assert(findToggle('显示悬浮', win):GetParent() == actionRow, 'tag toggle moved to wrong row')
-    assert(findToggle('同矿续凿', win):GetParent() == toolsRow, 'chain toggle moved to wrong row')
-    assert(findToggle('同矿续凿', win):GetParent() == findToggle('精密小凿自动停止', win):GetParent(),
-        'precision chisel toggles should share a row')
-    for _, label in ipairs({'精密小凿自动停止', '同矿续凿', '手钻精密操作', '显示照色'}) do
+    local actionRow, toolsRow, settingsRow = root._children[1], root._children[2], root._children[3]
+    assert(#actionRow._children == 5, 'first workbench row should have handle, three actions and settings')
+    assert(#toolsRow._children == 3, 'second workbench row should have three tool toggles')
+    assert(#settingsRow._children == 2, 'settings row should have auto-inspect and show-tags toggles')
+    assert(settingsRow._vis == 1, 'settings row should start collapsed')
+    assert(findToggle('显示悬浮', win):GetParent() == settingsRow, 'tag toggle moved to wrong row')
+    assert(findToggle('自动检测', win):GetParent() == settingsRow, 'auto-inspect toggle moved to wrong row')
+    for _, label in ipairs({'小凿自动停', '同矿续', '手钻单发'}) do
         assert(findToggle(label, win):GetParent() == toolsRow, label .. ' moved to wrong row')
     end
-    assert(not findToggle('抛光石全抛', win), 'polish toggle should be removed')
-    for _, label in ipairs({'≡', '一键检测', '表面照色', '放大镜'}) do
+    assert(not findToggle('抛光石全抛', win) and not findToggle('显示照色', win), 'obsolete toggle still present')
+    for _, label in ipairs({'≡', '一键检测', '表面照色', '放大镜', '设置'}) do
         local b = findButton(label, win)
         assert(b and b:GetParent():GetParent() == actionRow, label .. ' moved to wrong row')
     end
-    assert(findText('全抛完成（6 个区域）', win), 'fallback polish description missing')
-    panel.updateWorkbench(ctx, player, workbenchVM({polishEnabled = true, polishWarn = true,
+    assert(not findText('全抛完成（6 个区域）', win), 'idle polish description should stay hidden')
+    click(findButton('设置', win))
+    assert(settingsRow._vis == 4 and h.calls.settings == 1 and findButton('设置', win)._selected, 'settings button did not open')
+    click(findButton('设置', win))
+    assert(settingsRow._vis == 1 and h.calls.settings == 2, 'settings button did not close')
+    panel.updateWorkbench(ctx, player, workbenchVM({polishWarn = true,
         polishDesc = '偏移校验失败（已退回原版）'}), h)
     assert(findText('偏移校验失败（已退回原版）', win), 'warning description missing')
-    panel.updateWorkbench(ctx, player, workbenchVM({polishEnabled = true, polishDesc = '全抛完成（6 个区域）',
+    panel.updateWorkbench(ctx, player, workbenchVM({polishWarn = true, polishDesc = '偏移校验失败（已退回原版）',
         statusText = '检测：遗物:有', statusTone = 'status'}), h)
-    assert(findText('检测：遗物:有', win) and not findText('全抛完成（6 个区域）', win), 'transient message did not override description')
-    panel.updateWorkbench(ctx, player, vm, h)
-    assert(findText('全抛完成（6 个区域）', win), 'description did not return after transient message')
+    local statusText = assert(findText('检测：遗物:有', win))
+    assert(statusText._vis == 3, 'transient status line did not show')
+    panel.updateWorkbench(ctx, player, workbenchVM({polishWarn = false, polishDesc = '全抛完成（6 个区域）'}), h)
+    assert(statusText._vis == 1, 'status line did not hide when idle')
 end)
+check('auto-inspect and settings toggles are wired on both toolbars',function()
+    resetAll()
+    local ctx,player=obj(),obj()
+    local h=makeHandlers()
+    local autoCalls,autoOn=0,nil
+    h.onToggleAutoInspect=function(on) autoCalls=autoCalls+1;autoOn=on end
+    panel.updateCounter(ctx,player,counterVM({autoInspect=true}),h)
+    local win=viewportWidgets[1]
+    local toggle=assert(findToggle('自动检测',win))
+    assert(toggle.IsOn==true,'counter auto-inspect toggle did not reflect vm')
+    toggle.IsOn=false;panel.pollInputs()
+    assert(autoCalls==1 and autoOn==false,'counter auto-inspect callback missing')
+    panel.updateWorkbench(ctx,player,workbenchVM({settingsOpen=true,autoInspect=true}),h)
+    local benchWin=viewportWidgets[2]
+    local benchToggle=assert(findToggle('自动检测',benchWin))
+    assert(benchToggle.IsOn==true,'workbench auto-inspect toggle did not reflect vm')
+    benchToggle.IsOn=false;panel.pollInputs()
+    assert(autoCalls==2 and autoOn==false,'workbench auto-inspect callback missing')
+end)
+
 local function shopVM(over)
     local vm={screen='main',alwaysMax=false}
     for k,v in pairs(over or {}) do vm[k]=v end
@@ -837,17 +866,16 @@ local function outfitVM(over)
     local vm={functions={
         {key='workbench',label='凿石套装'},{key='consumables',label='消耗品套装'},
         {key='facet',label='刻面套装'},{key='sell',label='售卖套装'},{key='buy',label='购买套装'}},
-        names={'方案一','方案二'},assignments={workbench='方案二'},enabled=true,prompt=true,status='待保存'}
+        names={'方案一','方案二'},assignments={workbench='方案二'},enabled=true,prompt=true}
     for k,v in pairs(over or {}) do vm[k]=v end
     return vm
 end
 
-check('adornment outfit panel selects presets, saves, clears, toggles prompt and cleans up',function()
+check('adornment outfit panel cycles presets inline, clears, toggles switches and cleans up', function()
     resetAll()
     local ctx,player,events=obj(),obj(),{}
     local handlers={
         onCycle=function(k) events[#events+1]={'cycle',k} end,
-        onSave=function() events[#events+1]={'save'} end,
         onClear=function() events[#events+1]={'clear'} end,
         onToggleEnabled=function(on) events[#events+1]={'enabled',on} end,
         onTogglePrompt=function(on) events[#events+1]={'prompt',on} end,
@@ -855,39 +883,49 @@ check('adornment outfit panel selects presets, saves, clears, toggles prompt and
     }
     panel.updateAdornmentOutfit(ctx,player,outfitVM(),handlers)
     local win=assert(viewportWidgets[1])
-    assert(findButton('保存',win) and findButton('清空',win) and findToggle('自动切换',win) and findToggle('切换提示',win))
-    assert(findText('凿石套装：',win) and findText('方案二',win) and findText('未设置',win))
-    local selects={}
+    assert(findButton('清空',win) and findToggle('自动切换',win) and findToggle('提示',win))
+    assert(not findButton('保存',win),'obsolete save button still present')
+    assert(findText('饰品自动切换',win) and findText('凿石：',win) and findText('消耗：',win)
+        and findText('刻面：',win) and findText('售卖：',win) and findText('购买：',win))
+    local workButton=assert(findButton('方案二',win),'assigned preset label missing')
+    local rowButtons={}
     for _,b in ipairs(createdButtons) do
-        if b.DisplayText.TextBlock.text=='选择' and ownerWindow(b)==win then selects[#selects+1]=b end
+        local label=b.DisplayText.TextBlock.text
+        if ownerWindow(b)==win and label~='≡' and label~='清空' then rowButtons[#rowButtons+1]=b end
     end
-    assert(#selects==5,'expected five preset select buttons')
-    click(selects[1])
-    assert(#events==1 and events[1][1]=='cycle' and events[1][2]=='workbench','select did not cycle workbench')
-    local before=#events
-    click(findButton('保存',win))
-    assert(#events==before+1 and events[#events][1]=='save','save callback missing')
-    before=#events;click(findButton('清空',win))
-    assert(#events==before+1 and events[#events][1]=='clear','clear callback missing')
+    assert(#rowButtons==5,'expected five preset buttons')
+    local info=assert(findText('暂无可用方案，请先新建并保存饰品方案',win))
+    assert(info._vis==1,'empty preset hint should be hidden when names exist')
+    click(workButton)
+    assert(#events==1 and events[1][1]=='cycle' and events[1][2]=='workbench','preset button did not cycle workbench')
+    events={};click(findButton('清空',win))
+    assert(#events==1 and events[1][1]=='clear','clear callback missing')
     local enabledToggle=assert(findToggle('自动切换',win))
-    before=#events;enabledToggle.IsOn=false;panel.pollInputs()
-    assert(#events==before+1 and events[#events][1]=='enabled' and events[#events][2]==false,'enabled toggle callback missing')
-    local toggle=assert(findToggle('切换提示',win))
-    before=#events;toggle.IsOn=false;panel.pollInputs()
-    assert(#events==before+1 and events[#events][1]=='prompt' and events[#events][2]==false,'prompt toggle callback missing')
-    panel.updateAdornmentOutfit(ctx,player,outfitVM({names={},assignments={facet='方案二'},enabled=false,prompt=false,status='已保存'}),handlers)
+    events={};enabledToggle.IsOn=false;panel.pollInputs()
+    assert(#events==1 and events[1][1]=='enabled' and events[1][2]==false,'enabled toggle callback missing')
+    local promptToggle=assert(findToggle('提示',win))
+    events={};promptToggle.IsOn=false;panel.pollInputs()
+    assert(#events==1 and events[1][1]=='prompt' and events[1][2]==false,'prompt toggle callback missing')
+    panel.updateAdornmentOutfit(ctx,player,outfitVM({names={},assignments={},enabled=false,prompt=false}),handlers)
     assert(viewportWidgets[1]==win,'panel was rebuilt on refresh')
-    assert(findText('暂无可用方案，请先新建并保存饰品方案',win))
-    assert(findText('已保存',win))
-    assert(findToggle('自动切换',win).IsOn==false,'enabled toggle did not reflect vm state')
-    assert(findToggle('切换提示',win).IsOn==false,'prompt toggle did not reflect vm state')
-    local oldButton=assert(findButton('保存',win))
+    assert(findToggle('自动切换',win).IsOn==false and findToggle('提示',win).IsOn==false)
+    assert(info._vis==1,'empty preset hint should hide while auto switch is off')
+    local disabledButton=assert(findButton('未设置',win))
+    events={};click(disabledButton)
+    assert(#events==0,'disabled preset rows still fired callbacks')
+    panel.updateAdornmentOutfit(ctx,player,outfitVM({names={},assignments={},enabled=true,prompt=true}),handlers)
+    assert(findToggle('自动切换',win).IsOn and findToggle('提示',win).IsOn)
+    assert(info._vis==3,'empty preset hint missing while auto switch is on')
+    events={};click(findButton('未设置',win))
+    assert(#events==1 and events[1][1]=='cycle','enabled preset row did not fire')
+    local oldButton=assert(findButton('清空',win))
+    local oldToggle=findToggle('自动切换',win)
     panel.updateAdornmentOutfit(ctx,player,nil)
     assert(#viewportWidgets==0,'hidden adornment panel stayed in viewport')
-    before=#events
+    events={}
     click(oldButton)
-    toggle.IsOn=true;panel.pollInputs()
-    assert(#events==before,'hidden adornment panel retained callbacks')
+    oldToggle.IsOn=false;panel.pollInputs()
+    assert(#events==0,'hidden adornment panel retained callbacks')
 end)
 
 check('adornment outfit panel drags and persists normalized position',function()
