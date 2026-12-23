@@ -189,8 +189,9 @@ local function hitCollision(job, from, to)
     return point, normal
 end
 
+-- 每轴 20 位有符号偏移打包（覆盖 ±524287 体素），高 2 位留给棱方向，避免高频字符串分配。
 local function gridKey(x,y,z)
-    return ('%d:%d:%d'):format(x,y,z)
+    return ((x + 0x80000) << 40) | ((y + 0x80000) << 20) | (z + 0x80000)
 end
 
 local function key(p)
@@ -374,7 +375,7 @@ local function contour(job, cell, values)
             local dir = axes[axis]
             local t = math.max(0.001, math.min(0.999, a/(a-b)))
             local point = add(add(cell.origin,corners[i],1),dir,t)
-            ring[#ring+1] = {point=point,id=cell.ids[i]..'/'..axis}
+            ring[#ring+1] = {point=point,id=(cell.ids[i] << 2) | axis}
             center = add(center,point,1)
             gradient = add(gradient,dir,b-a)
         end
@@ -558,7 +559,7 @@ function M.step(api,row,hidden)
     end
     local data = job.data
     assert(valid(data),'创建手电取样对象失败')
-    local deadline = os.clock()+0.011
+    local deadline = os.clock()+0.005
     for i=job.index,math.min(job.index+95,#job.rays) do
         local ray = job.rays[i]
         local from = copy(api.math:TransformLocation(transform,ray.start))

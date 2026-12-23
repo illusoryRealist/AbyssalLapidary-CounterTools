@@ -33,7 +33,7 @@ local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
 local outfitDraft, outfitStatus, outfitNames = {}, nil, {}
-local outfitPageOpen = false
+local outfitPageOpen, nextPresetRead = false, 0
 
 local function log(msg) print('[CounterTools] ' .. tostring(msg) .. '\n') end
 local function valid(o) return o and o:IsValid() end
@@ -154,6 +154,32 @@ local function readCounter(desk, who)
     return list, slots
 end
 
+-- 仅判断柜台当前是否有在售矿石，不分配临时表。
+local function hasCounterOres(desk)
+    if session and session.desk == desk and next(session.rows) then return true end
+    local ok, found = pcall(function()
+        if not desk.CurrentGuest or not desk.VoxelWorldCtlsArrayss then return false end
+        local who = merchant(desk)
+        if not valid(who) then return false end
+        local entry = desk.VoxelWorldCtlsArrayss:Find(who)
+        if not entry then return false end
+        local groups = entry:get()[GROUPS]
+        if not groups or #groups == 0 then return false end
+        local ores = groups[1][ORES]
+        if not ores then return false end
+        local inspected = id(desk.InspectedOre)
+        for i = 1, #ores do
+            local o = ores[i]
+            if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
+                and (not o.AsWorkbenchTarget or id(o) == inspected) then
+                return true
+            end
+        end
+        return false
+    end)
+    return ok and found == true
+end
+
 local function getPlayer(ctx)
     local gs = getGS()
     if not valid(gs) or not valid(ctx) then return nil end
@@ -219,19 +245,19 @@ local function detectStation()
 
     if valid(pawn) then
         local pid = id(pawn)
-        if valid(wb) and pid == id(wb) then return 'workbench', wb, player end
-        if valid(desk) and pid == id(desk) then return 'counter', desk, player end
+        if valid(wb) and pid == id(wb) then return 'workbench', wb, player, pawn end
+        if valid(desk) and pid == id(desk) then return 'counter', desk, player, pawn end
         if pawnMatches(pawn, 'BP_Workbench') then
-            return 'workbench', valid(wb) and wb or pawn, player
+            return 'workbench', valid(wb) and wb or pawn, player, pawn
         end
         if pawnMatches(pawn, 'BP_ReceptionTable') then
-            return 'counter', valid(desk) and desk or pawn, player
+            return 'counter', valid(desk) and desk or pawn, player, pawn
         end
     end
 
-    if isControlled(desk) then return 'counter', desk, player end
-    if isControlled(wb) then return 'workbench', wb, player end
-    return nil, nil, player
+    if isControlled(desk) then return 'counter', desk, player, pawn end
+    if isControlled(wb) then return 'workbench', wb, player, pawn end
+    return nil, nil, player, pawn
 end
 
 local function setBanner(s, text, seconds, channel)
@@ -523,11 +549,18 @@ local function counter()
 end
 
 local tools, nextTools, lastToolError, lastTools = {}, 0, nil, nil
-local function refreshTools()
-    nextTools = os.clock()+1
-    local ok, owned = pcall(Tools.owned, activeStation, activePlayer)
+local sceneTools, nextSceneTools = nil, 0
+local function refreshTools(force)
+    local now = os.clock()
+    nextTools = now + 2.0
+    local fullScan = force or not sceneTools or now >= nextSceneTools
+    local ok, owned, scene = pcall(Tools.owned, activeStation, activePlayer, fullScan and nil or sceneTools)
     if ok then
         tools, lastToolError = owned or {}, nil
+        if fullScan then
+            sceneTools = scene or {}
+            nextSceneTools = now + 6.0
+        end
         local available = (tools.relic and '遗物 ' or '') .. (tools.corruption and '腐化 ' or '')
             .. (tools.activation and '活化 ' or '') .. (tools.light and '手电' or '')
         if available ~= lastTools then
@@ -536,6 +569,7 @@ local function refreshTools()
         end
     else
         tools, lastTools = {}, nil
+        sceneTools, nextSceneTools = nil, 0
         if owned ~= lastToolError then log('读取已购工具失败：' .. tostring(owned)) end
         lastToolError = owned
     end
@@ -603,7 +637,7 @@ end
 local function inspect()
     local s = counter()
     if not s then return end
-    refreshTools()
+    refreshTools(true)
     if not canInspect() then
         setBanner(s, '未拥有检测工具', 3, 'detect')
         return
@@ -808,7 +842,7 @@ local function inspectWorkbench()
         setBenchBanner('工作台未放置矿石', 3, 'detect')
         return
     end
-    refreshTools()
+    refreshTools(true)
     if not canInspect() then
         setBenchBanner('未拥有检测工具', 3, 'detect')
         return
@@ -847,7 +881,7 @@ local function toggleBenchLight()
         setBenchBanner('表面照色已关闭', 2, 'light')
         return
     end
-    refreshTools()
+    refreshTools(true)
     if not tools.light then
         setBenchBanner('未拥有手电', 3, 'light')
         return
@@ -929,7 +963,7 @@ local function toggleLight()
         setBanner(session, '表面照色已关闭', 2, 'light')
         return
     end
-    refreshTools()
+    refreshTools(true)
     if not tools.light then
         if session then setBanner(session, '未拥有手电', 3, 'light') end
         return
@@ -1226,6 +1260,7 @@ local outfitHandlers = {
     onCycle = function(key)
         local names = outfitNames or {}
         if #names == 0 then
+            nextPresetRead = 0
             outfitStatus = '暂无可用方案，请先新建并保存饰品方案'
         else
             local draft = outfitDraft or Outfit.copyAssignments()
@@ -1274,7 +1309,7 @@ local outfitHandlers = {
 }
 
 refreshUI = function()
-    local mode, station, player = detectStation()
+    local mode, station, player, detectedPawn = detectStation()
     local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
     activeStation, activePlayer = station, player
 
@@ -1286,12 +1321,14 @@ refreshUI = function()
                 Outfit.observe(nil, outfitPlayer)
                 return
             end
-            local pawn = nil
-            pcall(function()
-                if outfitPlayer.K2_GetPawn then pawn = outfitPlayer:K2_GetPawn() end
-            end)
-            local facet = pawnMatches(pawn, 'BP_FacetingTable')
-            local oreStorage = pawnMatches(pawn, 'BP_OreStorage')
+            local pawn = (valid(player) and id(outfitPlayer) == id(player)) and detectedPawn or nil
+            if not valid(pawn) then
+                pcall(function()
+                    if outfitPlayer.K2_GetPawn then pawn = outfitPlayer:K2_GetPawn() end
+                end)
+            end
+            local facet = (mode == nil) and pawnMatches(pawn, 'BP_FacetingTable') or false
+            local oreStorage = (mode == nil) and pawnMatches(pawn, 'BP_OreStorage') or false
             local sell = false
             if oreStorage then
                 local okSt, st = pcall(function() return tonumber(pawn.StorageState) end)
@@ -1300,8 +1337,8 @@ refreshUI = function()
             if not sell and mode == nil and not facet and not oreStorage and Outfit.getAssignment('sell') then
                 sell = Outfit.isAuctionReady(nowOutfit)
             end
-            local buy = mode == 'counter' and valid(station)
-                and station.GuestOnTable and station.ShowingOres
+            local buy = mode == 'counter' and valid(station) and station.GuestOnTable
+                and (station.ShowingOres or (not station.InShowingGuest and hasCounterOres(station)))
             local toolOutfit, toolId
             if mode == 'workbench' then toolOutfit, toolId = Outfit.heldToolOutfit(station) end
             Outfit.observe({
@@ -1319,8 +1356,12 @@ refreshUI = function()
                 outfitPageOpen = true
                 outfitDraft = Outfit.copyAssignments()
                 outfitStatus = nil
+                nextPresetRead = 0
             end
-            outfitNames = Outfit.readPresets(page)
+            if nowOutfit >= nextPresetRead then
+                outfitNames = Outfit.readPresets(page)
+                nextPresetRead = nowOutfit + 0.6
+            end
             Panel.updateAdornmentOutfit(outfitPlayer, outfitPlayer, {
                 functions = Outfit.getFunctions(),
                 names = outfitNames,
@@ -1333,15 +1374,17 @@ refreshUI = function()
         else
             outfitPageOpen = false
             outfitNames = {}
+            nextPresetRead = 0
             Panel.updateAdornmentOutfit(outfitPlayer, outfitPlayer, nil)
         end
     else
         outfitPageOpen = false
+        nextPresetRead = 0
         Panel.hideAdornmentOutfit()
     end
     if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled) end
     if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
-        refreshTools()
+        refreshTools(changed)
     end
     if mode ~= activeMode then
         loupe = nil

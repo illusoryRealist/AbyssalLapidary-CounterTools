@@ -1,16 +1,21 @@
 local M = {}
+local DEBUG = false
 local HANDLING = '/Script/GCMC.ToolHandlingComponent'
 local TARGET = '/Script/GCMC.PrecisionChiselComponent'
 local USING = 4 -- EGCMCToolHandlingState::Using
 local station, player, handler, stroke
 local attached, dataTools, library, reason, left
-local loggedLock, loggedBreak, loggedDrill, loggedChain, loggedMaterial
+local loggedLock, loggedBreak, loggedDrill, loggedChain, loggedMaterial, loggedBadOffset
+local offsetsChecked, offsetsOk
 local pressDiagDone
 local pressArgs, pressArgN
 local chiselOn, drillOn, chainOn, drillAttached
 
 local function valid(o) return o and o:IsValid() end
 local function id(o) return valid(o) and o:GetAddress() or nil end
+local function dbg(msg)
+    if DEBUG then print('[CounterTools] 精密小凿：' .. msg .. '\n') end
+end
 
 local function prepareInput()
     if reason then return end
@@ -68,7 +73,7 @@ local function release(tag)
     local s = stroke
     if not s then return end
     stroke = nil
-    print('[CounterTools] 精密小凿：已释放（' .. tostring(tag or '?') .. '）\n')
+    dbg('已释放（' .. tostring(tag or '?') .. '）')
     if s.blocked and valid(handler) then handler:SetUseBlocked(reason,false) end
     if s.drill then return end
     local tool = valid(handler) and handler:GetHeldTool()
@@ -129,10 +134,35 @@ local function capturePressArgs(...)
         notes[i] = noteValue(v)
     end
     pressArgs, pressArgN = vals, n
-    if not pressDiagDone then
+    if DEBUG and not pressDiagDone then
         pressDiagDone = true
-        print('[CounterTools] 精密小凿：按压参数 ' .. n .. ' 个（' .. table.concat(notes, ' | ') .. '）\n')
+        dbg('按压参数 ' .. n .. ' 个（' .. table.concat(notes, ' | ') .. '）')
     end
+end
+
+local function checkTargetOffsets(target, world)
+    if offsetsChecked then return offsetsOk end
+    local busy = target.CT_TargetBusy
+    local x, y, z = target.CT_TargetX, target.CT_TargetY, target.CT_TargetZ
+    local ok = (busy == 0 or busy == 1) and type(x) == 'number' and type(y) == 'number' and type(z) == 'number'
+    if ok then
+        local bounds = world.CustomWorldBounds
+        local lo, hi = bounds and bounds.Min, bounds and bounds.Max
+        if lo and hi and type(lo.X) == 'number' and type(hi.X) == 'number' then
+            local pad = 64
+            ok = x >= lo.X - pad and x <= hi.X + pad
+                and y >= lo.Y - pad and y <= hi.Y + pad
+                and z >= lo.Z - pad and z <= hi.Z + pad
+        else
+            ok = math.abs(x) < 100000 and math.abs(y) < 100000 and math.abs(z) < 100000
+        end
+    end
+    offsetsChecked, offsetsOk = true, ok
+    if not ok and not loggedBadOffset then
+        loggedBadOffset = true
+        print('[CounterTools] 精密小凿：偏移校验异常，已退回原版瞄准\n')
+    end
+    return ok
 end
 
 local function begin(selfP, ...)
@@ -148,6 +178,7 @@ local function begin(selfP, ...)
     local ore = station.CurrentVoxelWorldCtl
     local world = valid(ore) and ore.CurrentVoxelWorld
     if not valid(world) or not world:IsCreated() then return end
+    if not checkTargetOffsets(target, world) then return end
     local point = {X=target.CT_TargetX,Y=target.CT_TargetY,Z=target.CT_TargetZ}
     -- 只暂停重新瞄准，原版工具照常处理每一击的伤害、耗时和耐久。
     target:SetComponentTickEnabled(false)
@@ -240,7 +271,7 @@ local function waiting(s)
     if not key then s.watchPoint = p; return 'pause' end
     if not sameMaterial(key,s.material) then s.watchPoint = p; return 'mismatch' end
     target:SetComponentTickEnabled(false)
-    print('[CounterTools] 精密小凿：同矿继续（' .. tostring(x) .. ',' .. tostring(y) .. ',' .. tostring(z) .. '）\n')
+    dbg('同矿继续（' .. tostring(x) .. ',' .. tostring(y) .. ',' .. tostring(z) .. '）')
     s.point, s.material, s.waiting = p, key, false
 end
 
@@ -296,7 +327,7 @@ function M.bind(bench, controller, enabled, drill, chain)
         RegisterHook(HANDLING..':HandleUseReleased', function(selfP)
             if not (stroke and id(selfP:get()) == id(handler)) then return end
             local held = valid(player) and player:IsInputKeyDown(left) and true or false
-            print('[CounterTools] 精密小凿：收到松开事件（左键仍按住=' .. tostring(held) .. '）\n')
+            dbg('收到松开事件（左键仍按住=' .. tostring(held) .. '）')
             if held and chiselOn and chainOn and not stroke.drill and stroke.material then
                 -- 原版提前结束（例如准星短暂离开矿石）但左键未松：转入暂停，移回同种矿继续。
                 if not stroke.paused then
@@ -307,7 +338,7 @@ function M.bind(bench, controller, enabled, drill, chain)
                         if valid(stroke.target) then stroke.target:SetComponentTickEnabled(true) end
                         stopSwing(tool)
                     end
-                    print('[CounterTools] 精密小凿：原版提前停止，已暂停，移回同种矿继续\n')
+                    dbg('原版提前停止，已暂停，移回同种矿继续')
                 end
                 return
             end
@@ -344,18 +375,19 @@ local function tryResume(s, tool, p, key)
     end
     if state == USING then
         target:SetComponentTickEnabled(false)
-        print('[CounterTools] 精密小凿：回到同种矿，继续凿击\n')
+        dbg('回到同种矿，继续凿击')
         return true
     end
     -- 恢复失败时保持阻塞，继续等待下一次选区变化或松开左键。
     s.blocked, s.paused = true, true
     if valid(handler) then pcall(function() handler:SetUseBlocked(reason,true) end) end
     if valid(target) then target:SetComponentTickEnabled(true) end
-    print('[CounterTools] 精密小凿：同矿恢复失败，等待松开左键（' .. tostring(err or ('state=' .. tostring(state))) .. '）\n')
+    dbg('同矿恢复失败，等待松开左键（' .. tostring(err or ('state=' .. tostring(state))) .. '）')
     return false
 end
 
 local function beat(s)
+    if not DEBUG then return end
     local now = os.time()
     if s.beat == now then return end
     s.beat = now
@@ -388,7 +420,7 @@ function M.step()
             local action, p, key = paused(stroke)
             if action == 'stop' then
                 stroke.paused = false
-                print('[CounterTools] 精密小凿：暂停结束，等待松开左键\n')
+                dbg('暂停结束，等待松开左键')
             elseif action == 'resume' then
                 tryResume(stroke, tool, p, key)
             end
@@ -416,15 +448,19 @@ function M.step()
             loggedBreak = true
             print('[CounterTools] 精密小凿：原选区已凿穿，等待松开左键\n')
         elseif action == 'mismatch' then
-            print('[CounterTools] 精密小凿：下一选区矿种不同，已暂停，松开左键或移回同种矿继续\n')
+            dbg('下一选区矿种不同，已暂停，松开左键或移回同种矿继续')
         elseif action == 'pause' then
-            print('[CounterTools] 精密小凿：下一选区无法确认，已暂停，移回同种矿继续\n')
+            dbg('下一选区无法确认，已暂停，移回同种矿继续')
         elseif action == 'engine_stop' then
-            print('[CounterTools] 精密小凿：原版已停止挥凿，已暂停，移回同种矿继续\n')
+            dbg('原版已停止挥凿，已暂停，移回同种矿继续')
         elseif action == 'stop' then
-            print('[CounterTools] 精密小凿：条件变化，已停止，等待松开左键\n')
+            dbg('条件变化，已停止，等待松开左键')
         end
     end
+end
+
+function M._resetOffsetCheckForTest()
+    offsetsChecked, offsetsOk, loggedBadOffset = false, nil, nil
 end
 
 return M

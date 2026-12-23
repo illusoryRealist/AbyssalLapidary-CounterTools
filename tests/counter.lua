@@ -358,8 +358,14 @@ end
 function api:GetVoxelsValueAndMaterial(out,w,positions)
     for i,p in ipairs(positions) do
         local d=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))-0.5
-        out[i]=param({Position=p,Value=d})
+        out[i]=param({Position=p,Value=d,Material=d<=0 and {name='row_B'} or nil})
     end
+end
+function api:GetSingleIndex(material)
+    assert(type(material)=='table' and material.name)
+    if material.name=='row_B' then return 0 end
+    if material.name=='row_A' then return 1 end
+    error('unknown mineral material: '..tostring(material.name))
 end
 local gcmcPositioned = 0
 function api:GetWidgetPositionOnScreenByWorldLocation(ctx, widget, worldLoc)
@@ -1115,7 +1121,10 @@ local baseVoxels=api.GetVoxelsValueAndMaterial
 function api:GetVoxelsValueAndMaterial(out,w,positions)
     w.reads=(w.reads or 0)+1
     if not w.large then return baseVoxels(self,out,w,positions) end
-    for i,p in ipairs(positions) do out[i]=param({Position=p,Value=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))-6}) end
+    for i,p in ipairs(positions) do
+        local v=math.max(math.abs(p.X),math.abs(p.Y),math.abs(p.Z))-6
+        out[i]=param({Position=p,Value=v,Material=v<=0 and {name='row_B'} or nil})
+    end
 end
 function api:IsVoxelInIdentifiedContinuousMineralGroup(d,p) return d.marked==true end
 function api:MarkContinuousMineralGroupIdentified(d,p,info)

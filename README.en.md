@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.7.0**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.7.1**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -17,7 +17,7 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.7.0**.
 - **Same-ore chaining**: off by default and requires Precision chisel auto-stop; after a selection is chiseled through, it checks the next selection and continues when it is the same ore type, pauses on a different or unconfirmed ore and resumes when returning to the same ore, and ends on mouse release.
 - **Hand drill precision mode**: when enabled on the workbench, holding the hand drill performs only one strike per press, stops automatically after the hit, and allows another strike after releasing the mouse button. Other tools are unaffected.
 - **Merchant purchase toolbar**: appears when the tea merchant or hardware store item window is open. The draggable toolbar offers a "Max Quantity" toggle and a "Buy All" button. With Max Quantity enabled, clicking an item buys its full stock once, and automatic row changes after a purchase do not buy the next item; Buy All first shows the total cost and, after confirmation, buys every in-stock item at maximum quantity, stopping if the balance is insufficient or stock changes. The counter toolbar returns when the shop window closes. The toolbar position and Max Quantity setting are saved.
-- **Outfit auto-switch**: the character adornment page gains a configurable panel that binds saved adornment presets to workbench (chiseling), consumables, faceting, selling, and buying outfits, with save, clear, and a remembered panel position. With auto-switch enabled, the mod switches once when entering the workbench, faceting table, sell/delivery screens, backdoor auction area, or merchant ore list, or when picking up chiseling or consumable tools; unchanged jewelry stays silent. A "Switch prompt" toggle controls the on-screen notice.
+- **Outfit auto-switch**: the character adornment page gains a configurable panel that binds saved adornment presets to workbench (chiseling), consumables, faceting, selling, and buying outfits, with save, clear, and a remembered panel position. With auto-switch enabled, the mod switches once when entering the workbench, faceting table, sell/delivery screens, backdoor auction area, or merchant ore list, or when picking up chiseling or consumable tools; unchanged jewelry stays silent. A "Switch prompt" toggle controls the non-click-blocking on-screen notice.
 - **Shared status line**: the bottom line of the toolbar shows status messages, polish progress, and missing-tool hints, color-coded for normal, complete, and warning states.
 - **Automatic loupe identification**: identifies truly exposed gems and mineral outcrops on the current ore one by one and does not misidentify an inner mineral through an outer mineral layer, keeping vanilla observation time and skill bonuses and triggering the codex, merchant investigation, and anomaly events normally; reports checked stones, newly identified count, and "no new outcrop" results; names the open window blocking a run when applicable; can be cancelled at any time.
 
@@ -25,8 +25,8 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.7.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.7.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.7.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.7.1-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.7.1.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -46,7 +46,7 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - Single-player only; untested alongside other UE4SS mods that hook the same functions.
 - Back up saves first (`%LOCALAPPDATA%\GCMC\Saved\SaveGames`).
 - Surface coloring is an outer-surface approximation and may miss tiny bevels or deep recesses.
-- The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and is not a pixel-for-pixel render comparison.
+- The loupe identifies visible gems and mineral outcrops only; it does not x-ray through rock or sealed cavities and conservatively skips a spot when neither material name nor color can be confirmed; it is not a pixel-for-pixel render comparison.
 - Polish-all keeps the vanilla ~8% damage floor and does not repair gems to 0%.
 - Precision chisel auto-stop locks the selection at mouse-down; release the button to pick a new cell. Precision chisel auto-stop, same-ore chaining, and hand drill precision mode depend on internal interfaces for game v1.0.7 and may need updating after a game patch.
 - Same-ore chaining pauses instead of striking when the next selection's ore type cannot be confirmed.

@@ -53,11 +53,15 @@ local loggedTagDiag = false
 local function valid(o) return o and o:IsValid() end
 local function addr(o) return valid(o) and o:GetAddress() or nil end
 
+local cachedKSL
 -- 使用引擎原生 KismetSystemLibrary:LoadAsset_Blocking，绝不调用 UE4SS LoadAsset（UE 5.7 中会卡死主线程）
 local function loadAsset(path)
     local a = StaticFindObject(path)
     if valid(a) then return a end
-    local ksl = StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
+    if not valid(cachedKSL) then
+        cachedKSL = StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
+    end
+    local ksl = cachedKSL
     if valid(ksl) and ksl.MakeSoftObjectPath and ksl.Conv_SoftObjPathToSoftObjRef and ksl.LoadAsset_Blocking then
         local ok, loaded = pcall(function()
             local sop = ksl:MakeSoftObjectPath(path)
@@ -166,7 +170,10 @@ local function setButtonLabel(btn, label)
     pcall(function()
         btn.EnableIcon = false
         btn.EnableFrame = true
-        local ksl = StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
+        if not valid(cachedKSL) then
+            cachedKSL = StaticFindObject('/Script/Engine.Default__KismetSystemLibrary')
+        end
+        local ksl = cachedKSL
         if valid(ksl) and ksl.SetTextPropertyByName then
             ksl:SetTextPropertyByName(btn, FName('Text'), FText(label))
         end
@@ -395,35 +402,39 @@ function M.pollInputs(busy)
         nextInputPoll = now + 0.125
     end
     for a, rec in pairs(btnCallbacks) do
-        if valid(rec.widget) then
-            local okP, isPressed = pcall(function()
-                local inner = rec.widget.Button
-                return valid(inner) and inner:IsPressed() or false
-            end)
-            if okP then
-                if isPressed then
-                    rec.pressed = true
-                elseif rec.pressed then
-                    rec.pressed = false
-                    fireButton(rec)
+        if not rec.panel or rec.panel.visible ~= false then
+            if valid(rec.widget) then
+                local okP, isPressed = pcall(function()
+                    local inner = rec.widget.Button
+                    return valid(inner) and inner:IsPressed() or false
+                end)
+                if okP then
+                    if isPressed then
+                        rec.pressed = true
+                    elseif rec.pressed then
+                        rec.pressed = false
+                        fireButton(rec)
+                    end
                 end
+            else
+                btnCallbacks[a] = nil
             end
-        else
-            btnCallbacks[a] = nil
         end
     end
     for a, rec in pairs(tglCallbacks) do
-        if valid(rec.widget) then
-            local okVal, cur = pcall(function() return rec.widget.IsOn and true or false end)
-            if okVal and cur ~= rec.lastOn then
-                rec.lastOn = cur
-                if rec.cb then
-                    local ok, err = pcall(rec.cb, cur)
-                    if not ok then logFn('开关回调异常：' .. tostring(err)) end
+        if not rec.panel or rec.panel.visible ~= false then
+            if valid(rec.widget) then
+                local okVal, cur = pcall(function() return rec.widget.IsOn and true or false end)
+                if okVal and cur ~= rec.lastOn then
+                    rec.lastOn = cur
+                    if rec.cb then
+                        local ok, err = pcall(rec.cb, cur)
+                        if not ok then logFn('开关回调异常：' .. tostring(err)) end
+                    end
                 end
+            else
+                tglCallbacks[a] = nil
             end
-        else
-            tglCallbacks[a] = nil
         end
     end
 end
@@ -533,6 +544,11 @@ local function buildCounterUI(ctx, player, handlers, showTags)
         loupeBusy = false,
         visible = true,
     }
+    for _, btn in ipairs({btnInspect, btnLight, btnLoupe}) do
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel = counterUI end
+    end
+    tglPinRec.panel, coatRec.panel = counterUI, counterUI
     return counterUI
 end
 
@@ -943,6 +959,12 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         loupeBusy = false,
         visible = true,
     }
+    for _, btn in ipairs({btnInspect, btnLight, btnLoupe}) do
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel = workbenchUI end
+    end
+    tglPinRec.panel, chainRec.panel, coatRec.panel, precisionRec.panel, drillRec.panel =
+        workbenchUI, workbenchUI, workbenchUI, workbenchUI, workbenchUI
     return workbenchUI
 end
 
@@ -1189,8 +1211,16 @@ local function updateShopMain(ui,vm)
 end
 
 local function updateShopConfirm(ui,vm)
-    setText(ui.confirmText,vm.confirmText or '')
-    pcall(function() ui.confirmBtn:SetIsEnabled(vm.confirmCanPay and true or false) end)
+    local txt = vm.confirmText or ''
+    if ui.lastConfirmText ~= txt then
+        ui.lastConfirmText = txt
+        setText(ui.confirmText,txt)
+    end
+    local canPay = vm.confirmCanPay and true or false
+    if ui.lastConfirmCanPay ~= canPay then
+        ui.lastConfirmCanPay = canPay
+        pcall(function() ui.confirmBtn:SetIsEnabled(canPay) end)
+    end
 end
 
 function M.updateShop(ctx,player,vm,action,handlersOrOnMove)
@@ -1332,22 +1362,30 @@ local function updateAdornmentUI(ui, vm)
         local r = ui.rows[f.key]
         if r then
             local name = assigns[f.key]
-            if type(name) == 'string' and name ~= '' then
-                setText(r.value, name, COL.gold)
-            else
-                setText(r.value, '未设置', COL.muted)
+            local label = (type(name) == 'string' and name ~= '') and name or '未设置'
+            local col = (type(name) == 'string' and name ~= '') and COL.gold or COL.muted
+            if r.lastLabel ~= label or r.lastColor ~= col then
+                r.lastLabel, r.lastColor = label, col
+                setText(r.value, label, col)
             end
         end
     end
     if ui.info then
-        if #names > 0 then
-            setText(ui.info, ('可用方案：%d 个（点击「选择」切换）'):format(#names), COL.muted)
-        else
-            setText(ui.info, '暂无可用方案，请先新建并保存饰品方案', COL.corrupt)
+        local infoText = #names > 0 and ('可用方案：%d 个（点击「选择」切换）'):format(#names)
+            or '暂无可用方案，请先新建并保存饰品方案'
+        local infoCol = #names > 0 and COL.muted or COL.corrupt
+        if ui.lastInfoText ~= infoText or ui.lastInfoCol ~= infoCol then
+            ui.lastInfoText, ui.lastInfoCol = infoText, infoCol
+            setText(ui.info, infoText, infoCol)
         end
     end
     if ui.status then
-        setText(ui.status, vm.status or '', vm.statusTone == 'ok' and COL.ok or COL.status)
+        local stText = vm.status or ''
+        local stCol = vm.statusTone == 'ok' and COL.ok or COL.status
+        if ui.lastStatusText ~= stText or ui.lastStatusCol ~= stCol then
+            ui.lastStatusText, ui.lastStatusCol = stText, stCol
+            setText(ui.status, stText, stCol)
+        end
     end
     local wantEnabled = vm.enabled ~= false
     if ui.tglEnabledRec and ui.tglEnabledRec.lastOn ~= wantEnabled then
@@ -1387,7 +1425,7 @@ function M.showToast(ctx, player, text, seconds)
     if not valid(ctx) or not valid(player) then return false end
     closeToast()
     local ok, err = pcall(function()
-        local win, root = createToolbarShell(ctx, player, 8, 3, 8, 3, nil, nil, 900, VIS_VISIBLE)
+        local win, root = createToolbarShell(ctx, player, 8, 3, 8, 3, nil, nil, 900, VIS_HIT_INVIS)
         addVChild(root, makeText(ctx, player, tostring(text or ''), PATH_STYLE_SS, COL.parchment), 0, 0)
         local vp = viewportInfo(ctx)
         local x = vp and (vp.width * 0.5) or 640
@@ -1442,6 +1480,7 @@ function M._resetForTest()
     cachedSlateLib = nil
     cachedLayoutLib = nil
     cachedGcmcLib = nil
+    cachedKSL = nil
     loggedTagDiag = false
 end
 

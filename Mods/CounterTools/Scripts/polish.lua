@@ -329,26 +329,43 @@ local function buildPlan(world, owner, details, oreData)
     local spacing = math.max(voxelWorldSize * 0.9, rWorld * 0.35)
     local dedup = math.max(0.01, math.min(voxelWorldSize * 0.45, rWorld * 0.25))
     local dedupDistSq = dedup * dedup
+    local invCell = 1.0 / dedup
     local planeTol = voxelWorldSize * 0.7
-    local patches = {}
+    local patches, grid = {}, {}
+
+    local function cellKey(gx, gy, gz)
+        return ((gx + 0x80000) << 40) | ((gy + 0x80000) << 20) | (gz + 0x80000)
+    end
 
     local function tryAddHit(from, to)
         local point, normal = traceNearest(chunks, from, to)
         if not point or not normal then return end
         local wPos = copy(point)
         local wNorm = normalize(copy(normal))
-        for _, existing in ipairs(patches) do
-            local d = sub(wPos, existing.initWorldPos)
-            if dot(d, d) < dedupDistSq
-                and dot(wNorm, existing.initWorldNorm) > 0.95
-                and math.abs(dot(d, existing.initWorldNorm)) < planeTol then
-                return
+        local gx = math.floor((wPos.X - center.X) * invCell)
+        local gy = math.floor((wPos.Y - center.Y) * invCell)
+        local gz = math.floor((wPos.Z - center.Z) * invCell)
+        for ox = -1, 1 do
+            for oy = -1, 1 do
+                for oz = -1, 1 do
+                    local bucket = grid[cellKey(gx + ox, gy + oy, gz + oz)]
+                    if bucket then
+                        for _, existing in ipairs(bucket) do
+                            local d = sub(wPos, existing.initWorldPos)
+                            if dot(d, d) < dedupDistSq
+                                and dot(wNorm, existing.initWorldNorm) > 0.95
+                                and math.abs(dot(d, existing.initWorldNorm)) < planeTol then
+                                return
+                            end
+                        end
+                    end
+                end
             end
         end
         local lPos = copy(kmath:InverseTransformLocation(transform, wPos))
         local lNorm = normalize(copy(kmath:InverseTransformDirection(transform, wNorm)))
         local vPos = copy(world:GlobalToLocalFloatBP(wPos))
-        patches[#patches + 1] = {
+        local patch = {
             initWorldPos = wPos,
             initWorldNorm = wNorm,
             localPos = lPos,
@@ -361,6 +378,14 @@ local function buildPlan(world, owner, details, oreData)
             accum = 0,
             done = false,
         }
+        patches[#patches + 1] = patch
+        local gk = cellKey(gx, gy, gz)
+        local bucket = grid[gk]
+        if not bucket then
+            bucket = {}
+            grid[gk] = bucket
+        end
+        bucket[#bucket + 1] = patch
     end
 
     -- 1. 六个正交方向网格采样

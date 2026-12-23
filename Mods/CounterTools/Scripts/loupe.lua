@@ -104,27 +104,33 @@ local function expectedColor(g,expectedName)
     return key or nil
 end
 
+local function materialName(g,index)
+    if index == nil then return nil end
+    if not g.rowNames then
+        local ok, rows = pcall(function() return g.minerals:GetRowNames() end)
+        if ok and rows ~= nil then g.rowNames = rows end
+    end
+    if not g.rowNames then return nil end
+    g.namesByIndex = g.namesByIndex or {}
+    local name = g.namesByIndex[index]
+    if name == nil then
+        -- 行名数组从 1 开始，索引从 0 开始。
+        local ok, raw = pcall(function() return g.rowNames[index + 1] end)
+        name = ok and asString(raw) or false
+        g.namesByIndex[index] = name
+    end
+    return name or nil
+end
+
 -- 连续分组有时会包含外层包裹矿物的表面体素；必须以该体素的实际矿物材质为准。
 local function cellMaterialMatches(g,k,expectedName)
-    if not expectedName or not g.minerals then return true end
-    local index = g.materials[k]
-    if index ~= nil then
-        if not g.rowNames then
-            local ok, rows = pcall(function() return g.minerals:GetRowNames() end)
-            if ok and rows ~= nil then g.rowNames = rows end
-        end
-        local name
-        if g.rowNames then
-            local ok, raw = pcall(function() return g.rowNames[index + 1] end)
-            if ok then name = asString(raw) end
-        end
-        -- 行名数组从 1 开始，索引从 0 开始。
-        if name ~= nil then return name == expectedName end
-    end
-    -- 索引读取失败或越界时退回基础颜色核对，颜色同样取自体素材质本身。
-    local expected = expectedColor(g,expectedName)
+    local name = g.materials[k]
+    if name ~= nil then return name == expectedName end
+    -- 索引不可用时，仍须有体素材质颜色才能核对。
     local actual = g.colors[k]
-    if expected == nil or actual == nil then return true end
+    if actual == nil then return false end
+    local expected = expectedColor(g,expectedName)
+    if expected == nil then return false end
     if not loggedColor then
         loggedColor = true
         print('[CounterTools] 放大镜：矿物索引不可用，改用颜色核对表面材质\n')
@@ -161,16 +167,18 @@ local function cell(g,k)
         local k2 = index(g,v.Position)
         if v.Value <= 0 then
             g.cells[k2] = SOLID
-            local idx
-            if g.voxelLib and g.voxelLib.GetSingleIndex and v.Material ~= nil then
-                local ok, value = pcall(function() return g.voxelLib:GetSingleIndex(v.Material) end)
-                if ok then idx = toIndex(value) end
-            end
-            if idx ~= nil then
-                g.materials[k2] = idx
-            else
-                local color = materialColor(g.voxelLib,v.Material)
-                if color ~= nil then g.colors[k2] = color end
+            if g.minerals then
+                local idx
+                if g.voxelLib and g.voxelLib.GetSingleIndex and v.Material ~= nil then
+                    local ok, value = pcall(function() return g.voxelLib:GetSingleIndex(v.Material) end)
+                    if ok then idx = toIndex(value) end
+                end
+                local name = materialName(g,idx)
+                if name then
+                    g.materials[k2] = name
+                else
+                    g.colors[k2] = materialColor(g.voxelLib,v.Material)
+                end
             end
         else
             g.cells[k2] = AIR
@@ -289,8 +297,9 @@ end
 
 local function exposed(g,k,expectedName)
     if cell(g,k) ~= SOLID then return false end
-    if not cellMaterialMatches(g,k,expectedName) then return false end
     g.solid = true
+    if not cellMaterialMatches(g,k,expectedName) then return false end
+    g.matched = true
     for face=g.face or 1,6 do
         local n = k+g.offsets[face]
         local v = cell(g,n)
@@ -515,6 +524,7 @@ function M.outcome(job)
     if not g then return '已鉴定' end
     if not g.inBounds then return '坐标越界' end
     if not g.solid then return '非实心' end
+    if not g.matched then return '表层覆盖' end
     if g.visible then return '提交前已鉴定' end
     if g.open then return '视线遮挡' end
     if g.air then return '封闭空气' end

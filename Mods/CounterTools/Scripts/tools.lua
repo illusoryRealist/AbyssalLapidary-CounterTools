@@ -16,14 +16,14 @@ local function asset(path)
     return assets[path]
 end
 
-function M.owned(station,player)
+function M.owned(station,player,sceneCache)
     local owned, missing = {}, {}
     local ctx = valid(player) and player or station
     local cls = asset(CHARACTER)
-    if not valid(ctx) or not valid(cls) then return owned end
+    if not valid(ctx) or not valid(cls) then return owned, nil end
     local lib = asset('/Script/Engine.Default__SubsystemBlueprintLibrary')
     local inventory = lib:GetGameInstanceSubsystem(ctx,cls)
-    if not valid(inventory) then return owned end
+    if not valid(inventory) then return owned, nil end
     for key,path in pairs(ITEMS) do
         local item = asset(path)
         if valid(item) then
@@ -37,9 +37,16 @@ function M.owned(station,player)
         end
     end
     -- 工具取出后从库存移到场景。手持也算，预览模型和摆放虚影不算。
-    if not next(missing) then return owned end
+    if not next(missing) then return owned, {} end
+    if type(sceneCache) == 'table' then
+        for _, key in pairs(missing) do
+            if sceneCache[key] then owned[key] = true end
+        end
+        return owned, sceneCache
+    end
+    local sceneFound = {}
     local toolClass = asset(TOOL)
-    if not valid(toolClass) then return owned end
+    if not valid(toolClass) then return owned, sceneFound end
     local actors = {}
     asset('/Script/Engine.Default__GameplayStatics'):GetAllActorsOfClass(ctx,toolClass,actors)
     for i=1,#actors do
@@ -47,10 +54,13 @@ function M.owned(station,player)
         if valid(tool) and not tool.IsCameraState and not tool.IsPhantom then
             local item = tool['Item Data'][DATA]
             local key = valid(item) and missing[item:GetAddress()]
-            if key then owned[key] = true end
+            if key then
+                owned[key] = true
+                sceneFound[key] = true
+            end
         end
     end
-    return owned
+    return owned, sceneFound
 end
 
 return M

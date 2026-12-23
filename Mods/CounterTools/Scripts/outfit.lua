@@ -271,9 +271,34 @@ local function unwrap(v)
     return v
 end
 
-local function wornItems()
+local subLibCache, subClsCache, subInstanceCache
+local toolHandlingClsCache, handlingStationId, handlingCompCache
+
+local function characterSubsystem(player)
+    if valid(player) then
+        local ok, sub = pcall(function()
+            if not valid(subLibCache) then
+                subLibCache = StaticFindObject('/Script/Engine.Default__SubsystemBlueprintLibrary')
+            end
+            if not valid(subClsCache) then
+                subClsCache = StaticFindObject('/Game/AGCMC/CharacterAndItem/BP_CharacterSubsystem.BP_CharacterSubsystem_C')
+            end
+            if valid(subLibCache) and valid(subClsCache) and subLibCache.GetGameInstanceSubsystem then
+                return subLibCache:GetGameInstanceSubsystem(player, subClsCache)
+            end
+        end)
+        if ok and valid(sub) then return sub end
+    end
+    if not valid(subInstanceCache) then
+        local ok, found = pcall(FindFirstOf, 'BP_CharacterSubsystem_C')
+        subInstanceCache = (ok and valid(found)) and found or nil
+    end
+    return valid(subInstanceCache) and subInstanceCache or nil
+end
+
+local function wornItems(player)
     local ok, items = pcall(function()
-        local subsystem = FindFirstOf('BP_CharacterSubsystem_C')
+        local subsystem = characterSubsystem(player)
         if not valid(subsystem) then return nil end
         local slots = {}
         subsystem.JewelrySlotAndJewelrys:ForEach(function(key, value)
@@ -321,10 +346,10 @@ function M.apply(name, player)
     if not valid(row) then
         return false, '未找到饰品方案「' .. name .. '」'
     end
-    local before = wornItems()
+    local before = wornItems(player)
     local ok, err = pcall(function() row:WearPreset() end)
     if not ok then return false, '穿戴方案失败：' .. tostring(err) end
-    return true, nil, not (before and sameItems(before, wornItems()))
+    return true, nil, not (before and sameItems(before, wornItems(player)))
 end
 
 function M.setNotifier(fn)
@@ -394,10 +419,17 @@ local TOOL_OUTFITS = {
 function M.heldToolOutfit(station)
     if not valid(station) then return nil end
     local ok, key, toolId = pcall(function()
-        local class = StaticFindObject('/Script/GCMC.ToolHandlingComponent')
-        if not valid(class) then return nil end
-        local handling = station:GetComponentByClass(class)
-        if not valid(handling) then return nil end
+        local sid = station:GetAddress()
+        local handling = (handlingStationId == sid and valid(handlingCompCache)) and handlingCompCache or nil
+        if not handling then
+            if not valid(toolHandlingClsCache) then
+                toolHandlingClsCache = StaticFindObject('/Script/GCMC.ToolHandlingComponent')
+            end
+            if not valid(toolHandlingClsCache) then return nil end
+            handling = station:GetComponentByClass(toolHandlingClsCache)
+            if not valid(handling) then return nil end
+            handlingStationId, handlingCompCache = sid, handling
+        end
         local tool = handling:GetHeldTool()
         if not valid(tool) then return nil end
         local outfit = TOOL_OUTFITS[tool:GetFullName():match('^([^%s]+) ')]
@@ -447,6 +479,8 @@ function M._resetForTest()
     restorePanel, restoreAt = nil, 0
     nextGoOutFind, nextAuctionFind = 0, 0
     goOutCache, auctionCache = nil, nil
+    subLibCache, subClsCache, subInstanceCache = nil, nil, nil
+    toolHandlingClsCache, handlingStationId, handlingCompCache = nil, nil, nil
     active = {}
 end
 
