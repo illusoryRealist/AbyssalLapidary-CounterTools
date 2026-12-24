@@ -264,6 +264,22 @@ function M.getAdornmentPage(player)
     return ok and page or nil
 end
 
+-- 角色窗口处于「售卖」(9) 或「交付委托」(13，含物流窗口与柜台委托交付) 状态
+function M.isSellWindow(player)
+    if not valid(player) then return false end
+    local ok, isSell = pcall(function()
+        if player.InPauseMenu == true then return false end
+        if not player.ViewingCharacterWindow then return false end
+        local win = player.WBP_CharacterWindow
+        if not valid(win) then return false end
+        local okVp, inVp = pcall(function() return win:IsInViewport() end)
+        if okVp and inVp == false then return false end
+        local st = tonumber(win.WindowState)
+        return st == 9 or st == 13
+    end)
+    return ok and isSell == true
+end
+
 local function unwrap(v)
     if v == nil then return nil end
     local ok, get = pcall(function() return v.get end)

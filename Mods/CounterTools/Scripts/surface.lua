@@ -39,9 +39,21 @@ local function resolveMaterial(asset)
     error('无法加载照色材质')
 end
 
+local function ensureMaterial(api)
+    if valid(api.material) then return api.material end
+    if type(api.asset) == 'function' then
+        local mat, colorParam = resolveMaterial(api.asset)
+        api.material = mat
+        api.colorParam = colorParam
+    end
+    assert(valid(api.material), '照色材质已失效')
+    return api.material
+end
+
 function M.prepareDisplay(asset)
     local mat, colorParam = resolveMaterial(asset)
     return {
+        asset = asset,
         material = mat,
         colorParam = colorParam,
         meshClass = required('/Script/ProceduralMeshComponent.ProceduralMeshComponent'),
@@ -534,6 +546,7 @@ function M.follow(row, world, hidden)
     if hidden then return end
     local coat = row.coat
     local api = coat.api
+    local material = ensureMaterial(api)
     local offset = copy(api.math:InverseTransformLocation(world:GetTransform(),world:LocalToGlobal(vec(0,0,0))))
     local scale = world.VoxelSize/coat.size
     local relative = {Rotation=identity.Rotation, Translation=add(offset,coat.offset,-scale), Scale3D=vec(scale,scale,scale)}
@@ -546,7 +559,7 @@ function M.follow(row, world, hidden)
     local section = 0
     for _,g in pairs(coat.sections) do
         mesh:CreateMeshSection_LinearColor(section,g.points,g.triangles,{},{},{},{},{},{},{},false,false)
-        local mat = mesh:CreateDynamicMaterialInstance(section,api.material,FName('None'))
+        local mat = mesh:CreateDynamicMaterialInstance(section,material,FName('None'))
         assert(valid(mat), '创建照色材质失败')
         mat:SetVectorParameterValue(FName(api.colorParam or 'BaseColorFactor'),displayTint(g.color))
         section = section+1

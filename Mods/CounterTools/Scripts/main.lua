@@ -40,7 +40,7 @@ local activeStation = nil
 local activePlayer = nil
 local activePawn = nil
 local crusherPageOpen = false
-local want = { inspect = false, toggleLight = false, benchInspect = false, benchLight = false, sawAction = nil, loupe = nil }
+local want = { inspect = false, toggleLight = false, benchInspect = false, benchLight = false, sawAction = nil, loupe = nil, diagDone = false }
 local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
@@ -1926,16 +1926,31 @@ local merchantHooks = {
     addOreFn = '/Game/AGCMC/OreAndGem/OreStorage/BP_OreStorage.BP_OreStorage_C:AddOre',
     buyCounterFn = '/Game/AGCMC/WorkPawns/ReceptionTable/BP_ReceptionTable.BP_ReceptionTable_C:PurchaseOre',
     buyBazaarFn = '/Game/AGCMC/Merchant/BP_BuyOreWorkPawn.BP_BuyOreWorkPawn_C:Purchase',
-    addOre = false, buyCounter = false, buyBazaar = false, nextTry = 0,
+    hunterCollectFn = '/Script/GCMC.MineralHunterClaimWidget:Collect',
+    hunterTakeFn = '/Script/GCMC.MineralHunterManager:TakeBasketOre',
+    hunterPlaceFn = '/Script/GCMC.MineralHunterManager:PlaceInBasket',
+    hunterEntityPath = '/Game/AGCMC/Narrative/InteractiveEntities/MineralHunter/IntEnt_MineralHunter.IntEnt_MineralHunter',
+    addOre = false, buyCounter = false, buyBazaar = false,
+    hunterCollect = false, hunterTake = false, hunterPlace = false,
+    nextTry = 0,
     pendingOreId = nil, pendingMerchant = nil,
+    collectingHunter = false, collectingHunterUntil = 0,
+    hunterOres = {},
 }
 
 local function tryAttachMerchantHooks(now)
     local mh = merchantHooks
-    if mh.addOre and mh.buyCounter and mh.buyBazaar then return true end
+    if mh.addOre and mh.buyCounter and mh.buyBazaar
+        and mh.hunterCollect and mh.hunterTake and mh.hunterPlace then
+        return true
+    end
     if now < mh.nextTry then return false end
     mh.nextTry = now + 1.0
     if type(StaticFindObject) ~= 'function' or type(RegisterHook) ~= 'function' then return false end
+    local function hunterName()
+        local ent = StaticFindObject(mh.hunterEntityPath)
+        return merchantDisplayName(ent) or '矿物猎人'
+    end
     local function stashPendingBuy(ore, fallbackMerchant)
         if not valid(ore) then return end
         local mName = oreMerchantName(ore, fallbackMerchant)
@@ -1947,9 +1962,15 @@ local function tryAttachMerchantHooks(now)
     local function onStorageAddOre(ore)
         if not valid(ore) then return end
         local oreId = id(ore)
+        local fromHunter = (oreId and mh.hunterOres[oreId] == true)
+            or mh.collectingHunter
+            or (mh.collectingHunterUntil > 0 and os.clock() <= mh.collectingHunterUntil)
         local mName = oreMerchantName(ore)
         if not mName and oreId and oreId == mh.pendingOreId then
             mName = mh.pendingMerchant
+        end
+        if not mName and fromHunter then
+            mName = hunterName()
         end
         if not mName and activeMode == 'counter' and valid(activeStation) then
             local okM, who = pcall(merchant, activeStation)
@@ -1957,6 +1978,10 @@ local function tryAttachMerchantHooks(now)
         end
         if oreId and oreId == mh.pendingOreId then
             mh.pendingOreId, mh.pendingMerchant = nil, nil
+        end
+        if fromHunter then
+            if oreId and ore.InStorage ~= false then mh.hunterOres[oreId] = nil end
+            if not mh.collectingHunter then mh.collectingHunterUntil = 0 end
         end
         if mName then
             local rec = ensureOwnedRecord(ore)
@@ -1996,7 +2021,32 @@ local function tryAttachMerchantHooks(now)
         end)
         if ok then mh.buyBazaar = true end
     end
+    if not mh.hunterPlace and valid(StaticFindObject(mh.hunterPlaceFn)) then
+        local ok = pcall(RegisterHook, mh.hunterPlaceFn, function(_, oreP)
+            local ore = oreP and oreP:get()
+            local oid = id(ore)
+            if oid then mh.hunterOres[oid] = true end
+        end)
+        if ok then mh.hunterPlace = true end
+    end
+    if not mh.hunterCollect and valid(StaticFindObject(mh.hunterCollectFn)) then
+        local ok = pcall(RegisterHook, mh.hunterCollectFn, function()
+            mh.collectingHunter = true
+            mh.collectingHunterUntil = os.clock() + 1.0
+        end, function()
+            mh.collectingHunter = false
+            mh.collectingHunterUntil = 0
+        end)
+        if ok then mh.hunterCollect = true end
+    end
+    if not mh.hunterTake and valid(StaticFindObject(mh.hunterTakeFn)) then
+        local ok = pcall(RegisterHook, mh.hunterTakeFn, function()
+            mh.collectingHunterUntil = os.clock() + 1.0
+        end)
+        if ok then mh.hunterTake = true end
+    end
     return mh.addOre and mh.buyCounter and mh.buyBazaar
+        and mh.hunterCollect and mh.hunterTake and mh.hunterPlace
 end
 
 refreshUI = function()
@@ -2028,10 +2078,13 @@ refreshUI = function()
                 local okSt, st = pcall(function() return tonumber(pawn.StorageState) end)
                 if okSt then sell = (st == 1 or st == 2) end
             end
+            if not sell then
+                sell = Outfit.isSellWindow(outfitPlayer)
+            end
             if not sell and mode == nil and not facet and not oreStorage and Outfit.getAssignment('sell') then
                 sell = Outfit.isAuctionReady(nowOutfit, outfitPlayer)
             end
-            local buy = mode == 'counter' and valid(station) and station.GuestOnTable
+            local buy = (not sell) and mode == 'counter' and valid(station) and station.GuestOnTable
                 and (station.ShowingOres or (not station.InShowingGuest and hasCounterOres(station)))
             local toolOutfit, toolId
             if mode == 'workbench' then toolOutfit, toolId = Outfit.heldToolOutfit(station) end
@@ -2358,6 +2411,40 @@ local function tick()
     end
     if now >= nextSync then
         nextSync = now + 0.15
+        if not want.diagDone and valid(getCurrentPlayer(now)) then
+            want.diagDone = true
+            guarded(function()
+                if not valid(cachedKSL) then cachedKSL = StaticFindObject('/Script/Engine.Default__KismetSystemLibrary') end
+                local ksl = cachedKSL
+                if valid(ksl) and ksl.GetConsoleVariableIntValue then
+                    local okS, pool, lim, ffu, tmp, split, stat, full, vt = pcall(function()
+                        return ksl:GetConsoleVariableIntValue('r.Streaming.PoolSize'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.LimitPoolSizeToVRAM'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.FramesForFullUpdate'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.MaxTempMemoryAllowed'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.MinMipForSplitRequest'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.NumStaticComponentsProcessedPerFrame'),
+                            ksl:GetConsoleVariableIntValue('r.Streaming.FullyLoadUsedTextures'),
+                            ksl:GetConsoleVariableIntValue('r.VT.MaxUploadsPerFrame')
+                    end)
+                    if okS then
+                        log(('贴图流送生效值：PoolSize=%s · LimitVRAM=%s · FPU=%s · TempMB=%s · Split=%s · StaticPerFrame=%s · FullyLoad=%s · VTUp=%s'):format(
+                            tostring(pool), tostring(lim), tostring(ffu), tostring(tmp),
+                            tostring(split), tostring(stat), tostring(full), tostring(vt)))
+                    end
+                end
+                local ems = StaticFindObject('/Script/EasyMultiSave.Default__EMSPluginSettings')
+                if valid(ems) then
+                    local okE, mt, fm, pre, lm, bak = pcall(function()
+                        return ems.bMultiThreadSaving, ems.FileSaveMethod, ems.bPreSaveOnGameThread, ems.LoadMethod, ems.bAutoBackup
+                    end)
+                    if okE then
+                        log(('自动保存 EMS 参数：MultiThread=%s · FileSaveMethod=%s · PreSaveOnGT=%s · LoadMethod=%s · AutoBackup=%s'):format(
+                            tostring(mt), tostring(fm), tostring(pre), tostring(lm), tostring(bak)))
+                    end
+                end
+            end)
+        end
         if not crusherHooksDone then
             local okC, doneC = pcall(Crusher.tryAttach, now)
             if okC and doneC then crusherHooksDone = true end

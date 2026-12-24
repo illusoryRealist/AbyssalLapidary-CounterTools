@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.10.0**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.11.0**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -16,8 +16,8 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.10.0**.
 - **Coping saw plane assist**: a plane bar appears on the workbench while holding the coping saw; switch between straight and 45° diagonal cuts, step through all nine planes in order, or flip the feed side. Keyboard rotate and flip controls also advance through planes in order facing the current view; controls are locked while the saw is locked or cutting.
 - **Merchant purchase toolbar**: "Max Quantity" and "Buy All" in tea merchant and hardware store windows; the confirm view shows total cost and insufficient/unreadable balance states; closing restores the counter toolbar.
 - **Automatic loupe identification**: identifies truly exposed gems and mineral outcrops one by one without x-ray or identifying inner minerals through an outer layer, keeping vanilla observation time and codex, merchant investigation, and anomaly triggers; cancellable, and names any blocking window.
-- **Outfit auto-switch**: bind saved adornment presets on the character adornment page for workbench, consumables, faceting, selling, and buying; clicking a preset cycles and saves it, with clear and remembered position; switching runs once when entering the matching scene or picking up a matching tool, stays silent when jewelry is unchanged, and both auto-switch and prompt notice can be turned off. The coping saw and blowtorch trigger the consumables preset.
-- **Ore source**: purchases, storage, and counter inspections record the source merchant; the info card shows "Source: ...", saved with detection records across restarts.
+- **Outfit auto-switch**: bind saved adornment presets on the character adornment page for workbench, consumables, faceting, selling, and buying; clicking a preset cycles and saves it, with clear and remembered position; switching runs once when entering the matching scene or picking up a matching tool, the character sell page and delivery/commission page also trigger the sell preset, stays silent when jewelry is unchanged, and both auto-switch and prompt notice can be turned off. The coping saw and blowtorch trigger the consumables preset.
+- **Ore source**: purchases, storage, counter inspections, and Mineral Hunter deliveries record the source merchant (including the hunter); the info card shows "Source: ...", saved with detection records across restarts.
 - **Crusher assist**: a draggable panel appears on the ore crusher page with "Auto-start before sleep" (starts crushing before sleeping when idle with pending ores) and "Remember pulverize" (keeps pulverize enabled after reset); panel position is remembered separately.
 - **Status and persistence**: a shared status line shows progress, missing tools, loupe progress, and messages; positions, switches, and presets save automatically; detection, source, and color readings are stored separately in `Scripts\detections.dat` (up to 2000 entries), not in game saves.
 
@@ -25,8 +25,8 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.10.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.10.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.10.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.11.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.11.0.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
