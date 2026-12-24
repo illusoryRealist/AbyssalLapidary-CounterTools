@@ -33,6 +33,8 @@ local lastObserved = nil
 local uiDirty = false
 local lastNotice = nil
 local cachedMath, cachedGS
+local cachedToolId, cachedToolIsSaw = nil, false
+local nextObservePoll = 0
 local logFn = function(msg) print('[CounterTools] ' .. tostring(msg) .. '\n') end
 
 local function valid(o) return o and o:IsValid() end
@@ -460,12 +462,14 @@ function M.bind(bench, controller)
     if not valid(bench) then
         station, player, handler = nil, nil, nil
         lastObserved, uiDirty, lastNotice = nil, false, nil
+        cachedToolId, cachedToolIsSaw, nextObservePoll = nil, false, 0
         return
     end
     if addr(bench) == addr(station) and addr(controller) == addr(player) and valid(handler) then
         return
     end
     station, player = bench, controller
+    cachedToolId, cachedToolIsSaw, nextObservePoll = nil, false, 0
     local ok, h = pcall(function()
         local cls = StaticFindObject(HANDLING)
         return valid(cls) and bench:GetComponentByClass(cls) or nil
@@ -474,19 +478,38 @@ function M.bind(bench, controller)
 end
 
 function M.heldSaw()
-    if not valid(handler) then return nil end
+    if not valid(handler) then
+        cachedToolId, cachedToolIsSaw = nil, false
+        return nil
+    end
     local ok, tool = pcall(function() return handler:GetHeldTool() end)
-    if not ok or not isSawTool(tool) then return nil end
+    if not ok or not valid(tool) then
+        cachedToolId, cachedToolIsSaw = nil, false
+        return nil
+    end
+    local tid = addr(tool)
+    if tid ~= cachedToolId then
+        cachedToolId = tid
+        cachedToolIsSaw = isSawTool(tool)
+        nextObservePoll = 0
+    end
+    if not cachedToolIsSaw then return nil end
     ensureHooks()
     return tool
 end
 
--- 每帧同步翻转前真实姿态缓存；若切面刚被键盘变更则返回 true + 简短提示。
+-- 每帧检查键位更新通知；姿态缓存以 20Hz 同步，避免 60Hz 重复反射读取。
 function M.step()
     local saw = M.heldSaw()
-    if valid(saw) and not isSawLocked(saw) then
-        local bb, bc, step = readSawState(saw)
-        recordObserved(saw, bb, bc, step)
+    if valid(saw) then
+        local now = os.clock()
+        if not lastObserved or lastObserved.id ~= cachedToolId or now >= nextObservePoll then
+            nextObservePoll = now + 0.05
+            if not isSawLocked(saw) then
+                local bb, bc, step = readSawState(saw)
+                recordObserved(saw, bb, bc, step)
+            end
+        end
     else
         lastObserved = nil
     end
@@ -561,6 +584,7 @@ function M._resetForTest()
     uiDirty = false
     lastNotice = nil
     cachedMath, cachedGS = nil, nil
+    cachedToolId, cachedToolIsSaw, nextObservePoll = nil, false, 0
 end
 
 return M

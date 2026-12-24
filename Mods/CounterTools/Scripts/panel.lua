@@ -376,6 +376,7 @@ local function syncLoupeButton(ui, vm)
 end
 
 local nextInputPoll = 0
+local anyBtnPressed = false
 local shopUI, shopPosNorm
 local function ensureHooks()
     if hooksReady then return end
@@ -415,17 +416,22 @@ local function recVisible(rec)
     return true
 end
 
-function M.pollInputs(busy)
+function M.pollInputs(busy, allowHookThrottle)
     pollDragHandle(counterUI)
     pollDragHandle(workbenchUI)
     pollDragHandle(shopUI)
     pollDragHandle(adornmentUI)
-    -- 连续凿石期间只降频轮询兜底，点击事件和拖动仍每帧响应。
+    -- 连续凿石期间降频轮询；事件钩子已挂接且无按压态时，主循环兜底轮询也降频至 ~12Hz（点击钩子与拖动仍每帧即时响应）。
     if busy then
         local now = os.clock()
         if now < nextInputPoll then return end
         nextInputPoll = now + 0.125
+    elseif allowHookThrottle and hooksReady and not anyBtnPressed then
+        local now = os.clock()
+        if now < nextInputPoll then return end
+        nextInputPoll = now + 0.08
     end
+    local pressedNow = false
     for a, rec in pairs(btnCallbacks) do
         if recVisible(rec) then
             if valid(rec.widget) then
@@ -436,6 +442,7 @@ function M.pollInputs(busy)
                 if okP then
                     if isPressed then
                         rec.pressed = true
+                        pressedNow = true
                     elseif rec.pressed then
                         rec.pressed = false
                         fireButton(rec)
@@ -446,6 +453,7 @@ function M.pollInputs(busy)
             end
         end
     end
+    anyBtnPressed = pressedNow
     for a, rec in pairs(tglCallbacks) do
         if recVisible(rec) then
             if valid(rec.widget) then
@@ -611,6 +619,7 @@ function M.updateCounter(ctx, player, vm, handlers)
     ui.ctx, ui.player, ui.handlers = ctx, player, handlers
     if not ui.visible then
         ui.visible = true
+        ui.nextPosSync = 0
         pcall(function() ui.win:SetVisibility(VIS_VISIBLE) end)
     end
     syncPanelPosition(ui, vm)
@@ -691,9 +700,11 @@ local prism = ribbon({{0.10,0.96,0.73},{0.11,0.76,1},{0.32,0.46,1},{0.70,0.36,1}
 local white = {ColorUseRule=0, SpecifiedColor={R=1,G=1,B=1,A=1}}
 local shadow = {R=0.009,G=0.006,B=0.004,A=0.94}
 
+local lastAnimFrame = nil
 local function buildLines(tag, r)
     local lines = spawnWidget('/Script/UMG.VerticalBox',tag.host)
     tag.runs, tag.frame = {}, nil
+    lastAnimFrame = nil
     local function line(first,rest,value,colors)
         local font = requireAsset(colors and PATH_STYLE_S or PATH_STYLE_SS).FontInfo
         local function block(text,delay)
@@ -739,8 +750,11 @@ end
 
 function M.animateOreTags(now)
     local frame = math.floor(now*20)
+    if lastAnimFrame == frame then return end
+    local anyAnimated = false
     for _,tag in pairs(oreTags) do
         if tag.visible and #tag.runs>0 and tag.frame~=frame and valid(tag.widget) then
+            anyAnimated = true
             tag.frame = frame
             for _,run in ipairs(tag.runs) do
                 if valid(run.block) then
@@ -748,6 +762,9 @@ function M.animateOreTags(now)
                 end
             end
         end
+    end
+    if anyAnimated or next(oreTags) == nil then
+        lastAnimFrame = frame
     end
 end
 
@@ -780,6 +797,7 @@ local function ensureOreTag(r, ctx, player, playerId)
 end
 
 function M.hideOreTags()
+    lastAnimFrame = nil
     for _, tag in pairs(oreTags) do
         if tag.visible and valid(tag.widget) then
             tag.visible = false
@@ -789,6 +807,7 @@ function M.hideOreTags()
 end
 
 function M.clearOreTags()
+    lastAnimFrame = nil
     for k in pairs(oreTags) do
         destroyTag(k)
     end
@@ -807,8 +826,12 @@ local function readOreTopWorld(world)
 end
 
 -- 任务栏和标签都在 UMG 的逻辑坐标系中定位，避免重复应用 DPI 缩放。
--- bUseUObjectArrayCache=false 时每次 FindAllOf 都会全量遍历 GUObjectArray，必须长周期缓存，禁止每秒扫描！
-local taskWidgets, nextTaskSearch, taskScanned = {}, 0, false
+-- bUseUObjectArrayCache=false 时每次 FindAllOf 都会全量遍历 GUObjectArray：
+-- 1. 4 个类分帧错峰扫描（单次调用最多扫描 1 个类），绝不在同一帧触发 4 次全量遍历；
+-- 2. 每个可见任务栏的屏幕矩形缓存 0.35s，避免每帧重复 LocalToViewport（仍每帧检查 IsVisible 保证即时避让）。
+local TASK_CLASSES = {'WBP_QuestFocused_C','WBP_QuestContainer_C','WBP_QuestDetail_C','WBP_OreMerchantIndentificationList_C'}
+local taskWidgetsByClass, taskNextScanByClass, taskScannedByClass = {}, {}, {}
+local taskRectCache = {}
 local cachedSlateLib, cachedGcmcLib
 local function taskRects(ctx)
     local rects = {}
@@ -818,37 +841,47 @@ local function taskRects(ctx)
     local slate = cachedSlateLib
     if not valid(slate) or not slate.LocalToViewport then return rects end
     local now = os.clock()
-    local needScan = not taskScanned
-    if not needScan and now >= nextTaskSearch then
-        if #taskWidgets == 0 then
-            needScan = true
-        else
-            for _,w in ipairs(taskWidgets) do
-                if not valid(w) then needScan = true; break end
-            end
-        end
-    end
-    if needScan then
-        taskScanned = true
-        nextTaskSearch = now + 20
-        taskWidgets = {}
-        for _,name in ipairs({'WBP_QuestFocused_C','WBP_QuestContainer_C','WBP_QuestDetail_C','WBP_OreMerchantIndentificationList_C'}) do
-            for _,w in ipairs(FindAllOf(name) or {}) do
-                if valid(w) then
-                    taskWidgets[#taskWidgets+1] = w
+    local scannedOne = false
+    for i, name in ipairs(TASK_CLASSES) do
+        local list = taskWidgetsByClass[i]
+        local needScan = not taskScannedByClass[i]
+        if not needScan and now >= (taskNextScanByClass[i] or 0) then
+            if not list or #list == 0 then
+                needScan = true
+            else
+                for _, w in ipairs(list) do
+                    if not valid(w) then needScan = true; break end
                 end
             end
         end
-    end
-    for _,w in ipairs(taskWidgets) do
-        if valid(w) and w:IsVisible() then
-            local geo = w:GetCachedGeometry()
-            local size = slate:GetLocalSize(geo)
-            local a,b = {},{}
-            slate:LocalToViewport(ctx,geo,{X=0,Y=0},{},a)
-            slate:LocalToViewport(ctx,geo,{X=size.X,Y=size.Y},{},b)
-            if a.X and b.X and b.X > a.X and b.Y > a.Y then
-                rects[#rects+1] = {left=a.X, top=a.Y, right=b.X, bottom=b.Y}
+        if needScan and not scannedOne then
+            scannedOne = true
+            taskScannedByClass[i] = true
+            taskNextScanByClass[i] = now + 30
+            list = {}
+            for _, w in ipairs(FindAllOf(name) or {}) do
+                if valid(w) then list[#list + 1] = w end
+            end
+            taskWidgetsByClass[i] = list
+        end
+        if list then
+            for _, w in ipairs(list) do
+                if valid(w) and w:IsVisible() then
+                    local wa = addr(w)
+                    local entry = wa and taskRectCache[wa] or nil
+                    if not entry or now >= entry.untilT then
+                        local geo = w:GetCachedGeometry()
+                        local size = slate:GetLocalSize(geo)
+                        local a, b = {}, {}
+                        slate:LocalToViewport(ctx, geo, {X=0,Y=0}, {}, a)
+                        slate:LocalToViewport(ctx, geo, {X=size.X,Y=size.Y}, {}, b)
+                        local rect = (a.X and b.X and b.X > a.X and b.Y > a.Y)
+                            and {left=a.X, top=a.Y, right=b.X, bottom=b.Y} or false
+                        entry = {rect = rect, untilT = now + 0.35}
+                        if wa then taskRectCache[wa] = entry end
+                    end
+                    if entry.rect then rects[#rects + 1] = entry.rect end
+                end
             end
         end
     end
@@ -931,6 +964,7 @@ function M.updateOreTags(ctx, player, rows)
                 end
                 if okPos ~= tag.visible then
                     tag.visible,tag.frame = okPos,nil
+                    lastAnimFrame = nil
                     tag.widget:SetVisibility(okPos and VIS_HIT_INVIS or VIS_COLLAPSED)
                 end
             end
@@ -946,6 +980,7 @@ end
 local function setWorkbenchSettingsOpen(ui, open)
     if not ui then return end
     ui.settingsOpen = open and true or false
+    ui.nextPosSync = 0
     pcall(function() ui.settingsBar:SetVisibility(ui.settingsOpen and VIS_SELF_INVIS or VIS_COLLAPSED) end)
     pcall(function() ui.btnSettings:SetSelected(ui.settingsOpen) end)
 end
@@ -1124,6 +1159,7 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
     ui.ctx, ui.player, ui.handlers = ctx, player, handlers
     if not ui.visible then
         ui.visible = true
+        ui.nextPosSync = 0
         pcall(function() ui.win:SetVisibility(VIS_VISIBLE) end)
     end
     syncPanelPosition(ui, vm)
@@ -1196,6 +1232,7 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
     local sawOn = saw ~= nil
     if ui.sawActive ~= sawOn then
         ui.sawActive = sawOn
+        ui.nextPosSync = 0
         pcall(function() ui.sawBar:SetVisibility(sawOn and VIS_SELF_INVIS or VIS_COLLAPSED) end)
     end
     if sawOn then
@@ -1689,9 +1726,13 @@ function M._resetForTest()
     workbenchUI = nil
     cardUI = nil
     oreTags = {}
-    taskWidgets = {}
-    nextTaskSearch = 0
-    taskScanned = false
+    lastAnimFrame = nil
+    anyBtnPressed = false
+    nextInputPoll = 0
+    taskWidgetsByClass = {}
+    taskNextScanByClass = {}
+    taskScannedByClass = {}
+    taskRectCache = {}
     cachedSlateLib = nil
     cachedLayoutLib = nil
     cachedGcmcLib = nil

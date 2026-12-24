@@ -206,17 +206,32 @@ local function applySavedDetection(r, entry)
     end
 end
 
+local function sameDetectionEntry(a, b)
+    if not a or not b then return false end
+    if a.result ~= b.result or a.relic ~= b.relic or a.corruption ~= b.corruption
+        or a.activation ~= b.activation or a.activationRatio ~= b.activationRatio
+        or a.detectCount ~= b.detectCount or (a.stale == true) ~= (b.stale == true) then
+        return false
+    end
+    local ca, cb = a.colors, b.colors
+    local na, nb = type(ca) == 'table' and #ca or 0, type(cb) == 'table' and #cb or 0
+    if na ~= nb then return false end
+    for i = 1, na do
+        if ca[i] ~= cb[i] then return false end
+    end
+    return true
+end
+
 local function recordDetection(ore, r, deferSave)
     if not r or not r.result then return false end
     local guid = oreGuid(ore)
     if not guid then return false end
-    savedDetectionSeq = savedDetectionSeq + 1
     local colorsCopy
     if type(r.colors) == 'table' and #r.colors > 0 then
         colorsCopy = {}
         for i = 1, #r.colors do colorsCopy[i] = r.colors[i] end
     end
-    savedDetections[guid] = {
+    local entry = {
         result = r.result,
         relic = r.relic,
         corruption = r.corruption,
@@ -225,8 +240,11 @@ local function recordDetection(ore, r, deferSave)
         detectCount = r.detectCount,
         stale = r.stale == true,
         colors = colorsCopy,
-        seq = savedDetectionSeq,
     }
+    if sameDetectionEntry(savedDetections[guid], entry) then return false end
+    savedDetectionSeq = savedDetectionSeq + 1
+    entry.seq = savedDetectionSeq
+    savedDetections[guid] = entry
     if not deferSave then saveDetections() end
     return true
 end
@@ -355,8 +373,12 @@ local function getCurrentPlayer(now)
     return valid(cachedPC) and cachedPC or nil
 end
 
-local function pawnMatches(pawn, keyword)
-    if not valid(pawn) then return false end
+local lastPawnId, lastPawnKind = nil, nil
+local function classifyPawn(pawn)
+    if not valid(pawn) then return nil end
+    local pid = id(pawn)
+    if pid == lastPawnId then return lastPawnKind end
+    local kind = 'other'
     local ok, name = pcall(function()
         if pawn.GetClass then
             local cls = pawn:GetClass()
@@ -364,7 +386,25 @@ local function pawnMatches(pawn, keyword)
         end
         if pawn.GetFullName then return pawn:GetFullName() end
     end)
-    return ok and type(name) == 'string' and name:find(keyword, 1, true) ~= nil
+    if ok and type(name) == 'string' then
+        if name:find('BP_Workbench', 1, true) then kind = 'workbench'
+        elseif name:find('BP_ReceptionTable', 1, true) then kind = 'counter'
+        elseif name:find('BP_FacetingTable', 1, true) then kind = 'facet'
+        elseif name:find('BP_OreStorage', 1, true) then kind = 'storage'
+        end
+    end
+    lastPawnId, lastPawnKind = pid, kind
+    return kind
+end
+
+local function pawnMatches(pawn, keyword)
+    local kind = classifyPawn(pawn)
+    if not kind then return false end
+    if keyword == 'BP_Workbench' then return kind == 'workbench' end
+    if keyword == 'BP_ReceptionTable' then return kind == 'counter' end
+    if keyword == 'BP_FacetingTable' then return kind == 'facet' end
+    if keyword == 'BP_OreStorage' then return kind == 'storage' end
+    return false
 end
 
 local function isControlled(actor)
@@ -520,6 +560,7 @@ end
 
 local purchases = {}
 local cachedCard, nextSearch, selected = nil, 0, nil
+local deskHasCardProp = false
 local nextPrune = 0
 
 local function ownedRecord(ore)
@@ -579,16 +620,20 @@ local function currentCard()
     local stored = valid(storage) and storage['WBP Storage Click Ore']
     if isOpenCard(stored) then return stored end
     local card
-    if activeMode == 'counter' then card = activeStation.WBP_InfoClickOre end
+    if activeMode == 'counter' then
+        card = activeStation.WBP_InfoClickOre
+        if valid(card) then deskHasCardProp = true end
+    end
     if activeMode == 'workbench' then card = activeStation['WBP Info Click Ore'] end
     if isOpenCard(card) then return card end
     if isOpenCard(cachedCard) then return cachedCard end
-    -- 工作台的信息卡由 WBP Info Click Ore 与 OreStorage 显式持有，绝不回退到全量 FindAllOf 扫描（防止关闭 UObject 缓存时凿石卡顿）
+    -- 工作台的信息卡由 WBP Info Click Ore 与 OreStorage 显式持有；柜台一旦观测到原生 WBP_InfoClickOre 属性同样跳过全量扫描
     if activeMode == 'workbench' then return end
+    if activeMode == 'counter' and deskHasCardProp then return end
     if valid(card) or valid(stored) then return end
     if valid(storage) and not activeMode then return end
     if os.clock() >= nextSearch then
-        nextSearch = os.clock() + 3.0
+        nextSearch = os.clock() + 10.0
         for _,candidate in ipairs(FindAllOf('WBP_InfoClickOre_C') or {}) do
             if isOpenCard(candidate) then return candidate end
         end
@@ -755,7 +800,7 @@ local function refreshTools(force)
         tools, lastToolError = owned or {}, nil
         if fullScan then
             sceneTools = scene or {}
-            nextSceneTools = now + 6.0
+            nextSceneTools = now + 15.0
         end
         local available = (tools.relic and '遗物 ' or '') .. (tools.corruption and '腐化 ' or '')
             .. (tools.activation and '活化 ' or '') .. (tools.light and '手电' or '')
@@ -1260,7 +1305,7 @@ local function updateFloatingTags()
             if next(benchTagRows) and now >= benchBusyUntil then Panel.animateOreTags(now) end
             return
         end
-        benchNextTags = now + 0.12
+        benchNextTags = now + 0.15
         local ore, world = workbenchOre()
         local record = ore and ownedRecord(ore)
         if not record or not (record.result or record.colors) then
@@ -1299,7 +1344,7 @@ local function updateFloatingTags()
         Panel.animateOreTags(now)
         return
     end
-    s.nextTags = now + 0.1
+    s.nextTags = now + 0.12
     for _, row in pairs(s.rows) do refreshStale(row) end
     Panel.updateOreTags(activeStation, activePlayer, s.rows)
 end
@@ -1556,7 +1601,7 @@ refreshUI = function()
                 if okSt then sell = (st == 1 or st == 2) end
             end
             if not sell and mode == nil and not facet and not oreStorage and Outfit.getAssignment('sell') then
-                sell = Outfit.isAuctionReady(nowOutfit)
+                sell = Outfit.isAuctionReady(nowOutfit, outfitPlayer)
             end
             local buy = mode == 'counter' and valid(station) and station.GuestOnTable
                 and (station.ShowingOres or (not station.InShowingGuest and hasCounterOres(station)))
@@ -1678,19 +1723,39 @@ refreshUI = function()
             end
         end
         if autoInspectCounter and curWho and not station.ShowingOres and not station.InShowingGuest
-            and canInspect() and not wantInspect and hasCounterOres(station) then
-            local current = readCounter(station, curMerchant)
-            local needAuto = false
-            for k in pairs(current) do
-                if not autoCounterKeys[k] and not (session and session.rows[k] and session.rows[k].result) then
-                    needAuto = true
-                    break
+            and canInspect() and not wantInspect then
+            local okScan, needAuto = pcall(function()
+                local entry = station.VoxelWorldCtlsArrayss and station.VoxelWorldCtlsArrayss:Find(curMerchant)
+                if not entry then return false end
+                local groups = entry:get()[GROUPS]
+                if not groups or #groups == 0 then return false end
+                local ores = groups[1][ORES]
+                if not ores then return false end
+                local inspected = id(station.InspectedOre)
+                local foundNew = false
+                for i = 1, #ores do
+                    local o = ores[i]
+                    if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
+                        and (not o.AsWorkbenchTarget or id(o) == inspected) then
+                        local k = id(o)
+                        if not autoCounterKeys[k] and not (session and session.rows[k] and session.rows[k].result) then
+                            foundNew = true
+                            break
+                        end
+                    end
                 end
-            end
-            if needAuto then
-                for k in pairs(current) do autoCounterKeys[k] = true end
-                wantInspect = true
-            end
+                if foundNew then
+                    for i = 1, #ores do
+                        local o = ores[i]
+                        if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
+                            and (not o.AsWorkbenchTarget or id(o) == inspected) then
+                            autoCounterKeys[id(o)] = true
+                        end
+                    end
+                end
+                return foundNew
+            end)
+            if okScan and needAuto then wantInspect = true end
         end
         Panel.updateCounter(station, player, buildCounterViewModel(), counterHandlers)
     elseif mode == 'workbench' and valid(station) and valid(player) then
@@ -1743,7 +1808,7 @@ local nextSync, nextPolish, polishDone = 0, 0, false
 local function tick()
     local now = os.clock()
     guarded(Panel.tickToast, now)
-    if activeMode or outfitPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
+    if activeMode or outfitPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil, true) end
     if activeMode == 'workbench' then
         local okSaw, sawUpdated, sawMsg = pcall(Saw.step)
         if not okSaw then

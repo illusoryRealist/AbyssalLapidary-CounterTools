@@ -273,6 +273,7 @@ end
 
 local subLibCache, subClsCache, subInstanceCache
 local toolHandlingClsCache, handlingStationId, handlingCompCache
+local heldToolAddrCache, heldToolOutfitCache
 
 local function characterSubsystem(player)
     if valid(player) then
@@ -379,15 +380,47 @@ local function findGoOut()
     return nil
 end
 
+local GO_OUT_CONSTRUCT = '/Game/AGCMC/THESHOP/MiscInteractives/Misc/BackDoor/WBP_GoOut.WBP_GoOut_C:Construct'
+local GO_OUT_INIT = '/Game/AGCMC/THESHOP/MiscInteractives/Misc/BackDoor/WBP_GoOut.WBP_GoOut_C:Init'
+
 local nextGoOutFind, nextAuctionFind = 0, 0
 local goOutCache, auctionCache
+local goOutHooked, goOutHookChecked = false, false
+
+local function ensureGoOutHook()
+    if goOutHookChecked then return goOutHooked end
+    goOutHookChecked = true
+    if type(RegisterHook) ~= 'function' or type(StaticFindObject) ~= 'function' then return false end
+    local function capture(selfP)
+        local w = selfP and selfP.get and selfP:get() or nil
+        if valid(w) then goOutCache = w end
+    end
+    for _, path in ipairs({ GO_OUT_CONSTRUCT, GO_OUT_INIT }) do
+        local fn = StaticFindObject(path)
+        if valid(fn) then
+            local ok = pcall(RegisterHook, path, capture)
+            if ok then goOutHooked = true end
+        end
+    end
+    return goOutHooked
+end
 
 -- 后门交互界面已打开（WBP_GoOut）且拍卖会事件正在进行（BP_EventActor_AuctionDay 存在）
-function M.isAuctionReady(now)
+-- 优先通过 WBP_GoOut:Construct/Init 钩子零扫描捕获，避免 bUseUObjectArrayCache=false 时周期性全表扫描 GUObjectArray。
+function M.isAuctionReady(now, player)
     now = tonumber(now) or os.clock()
-    if not valid(goOutCache) and now >= nextGoOutFind then
-        nextGoOutFind = now + 0.5
-        goOutCache = findGoOut()
+    ensureGoOutHook()
+    if not valid(goOutCache) then
+        if goOutHooked then return false end
+        -- 未挂载钩子且已知玩家未显示鼠标指针（自由走动无交互界面）时跳过全表扫描
+        if valid(player) then
+            local okCur, cur = pcall(function() return player.bShowMouseCursor end)
+            if okCur and cur == false then return false end
+        end
+        if now >= nextGoOutFind then
+            nextGoOutFind = now + 1.5
+            goOutCache = findGoOut()
+        end
     end
     if not valid(goOutCache) then return false end
     if not visibleWidget(goOutCache) then
@@ -431,9 +464,18 @@ function M.heldToolOutfit(station)
             handlingStationId, handlingCompCache = sid, handling
         end
         local tool = handling:GetHeldTool()
-        if not valid(tool) then return nil end
+        if not valid(tool) then
+            heldToolAddrCache, heldToolOutfitCache = nil, nil
+            return nil
+        end
+        local tid = tool:GetAddress()
+        if tid == heldToolAddrCache then
+            if heldToolOutfitCache then return heldToolOutfitCache, tid end
+            return nil
+        end
         local outfit = TOOL_OUTFITS[tool:GetFullName():match('^([^%s]+) ')]
-        if outfit then return outfit, tool:GetAddress() end
+        heldToolAddrCache, heldToolOutfitCache = tid, outfit or false
+        if outfit then return outfit, tid end
     end)
     if ok then return key, toolId end
     return nil
@@ -479,8 +521,10 @@ function M._resetForTest()
     restorePanel, restoreAt = nil, 0
     nextGoOutFind, nextAuctionFind = 0, 0
     goOutCache, auctionCache = nil, nil
+    goOutHooked, goOutHookChecked = false, false
     subLibCache, subClsCache, subInstanceCache = nil, nil, nil
     toolHandlingClsCache, handlingStationId, handlingCompCache = nil, nil, nil
+    heldToolAddrCache, heldToolOutfitCache = nil, nil
     active = {}
 end
 

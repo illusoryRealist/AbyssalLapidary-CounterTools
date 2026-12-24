@@ -82,17 +82,28 @@ function M.bounds(world)
     if box then
         local lo, hi = box.Min, box.Max
         if hi.X > lo.X and hi.Y > lo.Y and hi.Z > lo.Z then
-            local p = copy(world:LocalToGlobal(copy(lo)))
-            local center, half = copy(p), vec(0,0,0)
+            local lx, ly, lz = lo.X, lo.Y, lo.Z
+            local p = world:LocalToGlobal({X=lx, Y=ly, Z=lz})
+            local px, py, pz = p.X, p.Y, p.Z
+            local cx, cy, cz = px, py, pz
+            local hx, hy, hz = 0, 0, 0
             -- 三条棱分别变换，旋转时不能直接相减两对角点计算宽度。
-            for _, axis in ipairs({'X','Y','Z'}) do
-                local corner = copy(lo)
-                corner[axis] = hi[axis]
-                local edge = add(world:LocalToGlobal(corner), p, -1)
-                center = add(center, edge, 0.5)
-                half = add(half, vec(math.abs(edge.X),math.abs(edge.Y),math.abs(edge.Z)), 0.5)
-            end
-            return center, half
+            local qx = world:LocalToGlobal({X=hi.X, Y=ly, Z=lz})
+            local ex, ey, ez = qx.X - px, qx.Y - py, qx.Z - pz
+            cx, cy, cz = cx + ex * 0.5, cy + ey * 0.5, cz + ez * 0.5
+            hx, hy, hz = hx + math.abs(ex) * 0.5, hy + math.abs(ey) * 0.5, hz + math.abs(ez) * 0.5
+
+            local qy = world:LocalToGlobal({X=lx, Y=hi.Y, Z=lz})
+            ex, ey, ez = qy.X - px, qy.Y - py, qy.Z - pz
+            cx, cy, cz = cx + ex * 0.5, cy + ey * 0.5, cz + ez * 0.5
+            hx, hy, hz = hx + math.abs(ex) * 0.5, hy + math.abs(ey) * 0.5, hz + math.abs(ez) * 0.5
+
+            local qz = world:LocalToGlobal({X=lx, Y=ly, Z=hi.Z})
+            ex, ey, ez = qz.X - px, qz.Y - py, qz.Z - pz
+            cx, cy, cz = cx + ex * 0.5, cy + ey * 0.5, cz + ez * 0.5
+            hx, hy, hz = hx + math.abs(ex) * 0.5, hy + math.abs(ey) * 0.5, hz + math.abs(ez) * 0.5
+
+            return {X=cx, Y=cy, Z=cz}, {X=hx, Y=hy, Z=hz}
         end
     end
     local center, half = {}, {}
@@ -559,7 +570,7 @@ function M.step(api,row,hidden)
     end
     local data = job.data
     assert(valid(data),'创建手电取样对象失败')
-    local deadline = os.clock()+0.005
+    local deadline = os.clock()+0.004
     for i=job.index,math.min(job.index+95,#job.rays) do
         local ray = job.rays[i]
         local from = copy(api.math:TransformLocation(transform,ray.start))

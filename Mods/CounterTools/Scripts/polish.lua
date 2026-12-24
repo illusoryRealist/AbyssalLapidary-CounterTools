@@ -10,6 +10,9 @@ local MATH_PATH = '/Script/Engine.Default__KismetMathLibrary'
 local DETAILS_PROP = 'Details_16_08FF735E42DE547762A391ADC75E158A'
 local WHETSTONE_DURABILITY_PER_SEC = -0.4 -- 来自 BP_Tool_Whetstone 原版蓝图 ModifyDurability(DeltaSeconds * -0.4)
 local BATCH = 24
+local SCRUB_FRAME_BUDGET = 0.004
+local SCAN_FRAME_BUDGET = 0.004
+local INV_SQRT3 = 1.0 / math.sqrt(3.0)
 
 local propsRegistered = false
 local hasFaceIdxProp = false
@@ -21,6 +24,7 @@ local loggedOnce = {}
 local reentering = false
 local preState = nil
 local cache = nil
+local cachedChunkClass, cachedKmath = nil, nil
 local logFn = function(msg) print('[CounterTools] ' .. tostring(msg) .. '\n') end
 
 local function logOnce(tag, msg)
@@ -274,9 +278,111 @@ local function traceNearest(chunks, from, to)
     return point, normal
 end
 
+local function getChunkClass()
+    if not valid(cachedChunkClass) then cachedChunkClass = StaticFindObject(CHUNK_CLASS) end
+    return cachedChunkClass
+end
+
+local function getKmath()
+    if not valid(cachedKmath) then cachedKmath = StaticFindObject(MATH_PATH) end
+    return cachedKmath
+end
+
+local function cellKey(gx, gy, gz)
+    return ((gx + 0x80000) << 40) | ((gy + 0x80000) << 20) | (gz + 0x80000)
+end
+
+local function tryAddHit(plan, world, kmath, transform, from, to)
+    local point, normal = traceNearest(plan.chunks, from, to)
+    if not point or not normal then return end
+    local wPos = copy(point)
+    local wNorm = normalize(copy(normal))
+    local center = plan.scanCenter
+    local invCell = plan.invCell
+    local gx = math.floor((wPos.X - center.X) * invCell)
+    local gy = math.floor((wPos.Y - center.Y) * invCell)
+    local gz = math.floor((wPos.Z - center.Z) * invCell)
+    local grid = plan.grid
+    local dedupDistSq = plan.dedupDistSq
+    local planeTol = plan.planeTol
+    for ox = -1, 1 do
+        for oy = -1, 1 do
+            for oz = -1, 1 do
+                local bucket = grid[cellKey(gx + ox, gy + oy, gz + oz)]
+                if bucket then
+                    for _, existing in ipairs(bucket) do
+                        local d = sub(wPos, existing.initWorldPos)
+                        if dot(d, d) < dedupDistSq
+                            and dot(wNorm, existing.initWorldNorm) > 0.95
+                            and math.abs(dot(d, existing.initWorldNorm)) < planeTol then
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local lPos = copy(kmath:InverseTransformLocation(transform, wPos))
+    local lNorm = normalize(copy(kmath:InverseTransformDirection(transform, wNorm)))
+    local vPos = copy(world:GlobalToLocalFloatBP(wPos))
+    local patch = {
+        initWorldPos = wPos,
+        initWorldNorm = wNorm,
+        localPos = lPos,
+        localNormal = lNorm,
+        dirBucket = dirKey(lNorm),
+        voxelPos = vPos,
+        tangent = tangentFor(lNorm),
+        dt = 0,
+        move = 0,
+        accum = 0,
+        done = false,
+    }
+    plan.patches[#plan.patches + 1] = patch
+    local gk = cellKey(gx, gy, gz)
+    local bucket = grid[gk]
+    if not bucket then
+        bucket = {}
+        grid[gk] = bucket
+    end
+    bucket[#bucket + 1] = patch
+end
+
+local function stepScan(plan, world, kmath, deadline)
+    if plan.scanDone then return true end
+    local rays = plan.rays
+    local totalRays = rays and #rays or 0
+    if not rays or plan.scanIdx > totalRays then
+        plan.scanDone = true
+        return true
+    end
+    local transform = world:GetTransform()
+    local done = 0
+    while plan.scanIdx <= totalRays do
+        local r = rays[plan.scanIdx]
+        plan.scanIdx = plan.scanIdx + 1
+        tryAddHit(plan, world, kmath, transform, r[1], r[2])
+        done = done + 1
+        if done >= 24 and os.clock() >= deadline then
+            return false
+        end
+    end
+    plan.scanDone = true
+    plan.rays = nil
+    plan.grid = nil
+    plan.chunks = nil
+    if #plan.patches == 0 then
+        local h = plan.scanHalf
+        logOnce('emptyPlan', ('抛光石全抛：未命中任何可抛光表面（chunks=%d, half=%.2f/%.2f/%.2f）'):format(plan.chunkCount or 0, h.X, h.Y, h.Z))
+    else
+        logFn(('抛光石全抛：已采样 %d 个表面区域（真实半径 %.2f 体素 / %.2f cm，间距 %.2f cm）'):format(#plan.patches, plan.rVoxel, plan.rWorld, plan.spacing))
+    end
+    return true
+end
+
 local function buildPlan(world, owner, details, oreData)
-    local chunkClass = StaticFindObject(CHUNK_CLASS)
-    local kmath = StaticFindObject(MATH_PATH)
+    local chunkClass = getChunkClass()
+    local kmath = getKmath()
     if not valid(chunkClass) or not valid(kmath) then return nil end
 
     local parts = world:K2_GetComponentsByClass(chunkClass)
@@ -316,127 +422,81 @@ local function buildPlan(world, owner, details, oreData)
     local rVoxel = math.max(0.5, math.min(16.0, (abrasionRadius * minOwnerScale) / voxelWorldSize))
     local rWorld = rVoxel * voxelWorldSize
 
-    local transform = world:GetTransform()
-    local origin = copy(kmath:InverseTransformLocation(transform, center))
-    local basis = {}
-    for i = 1, 3 do
-        basis[i] = normalize(copy(kmath:InverseTransformDirection(transform, axes[i])))
-    end
-
     local e = {half.X, half.Y, half.Z}
     -- 面数多的宝石单个切面很小，且原版抛光按法线筛选只修同一朝向的体素；
     -- 采样必须细到接近单个体素，否则未被射线命中的小切面会漏抛。
     local spacing = math.max(voxelWorldSize * 0.9, rWorld * 0.35)
     local dedup = math.max(0.01, math.min(voxelWorldSize * 0.45, rWorld * 0.25))
-    local dedupDistSq = dedup * dedup
-    local invCell = 1.0 / dedup
-    local planeTol = voxelWorldSize * 0.7
-    local patches, grid = {}, {}
 
-    local function cellKey(gx, gy, gz)
-        return ((gx + 0x80000) << 40) | ((gy + 0x80000) << 20) | (gz + 0x80000)
-    end
-
-    local function tryAddHit(from, to)
-        local point, normal = traceNearest(chunks, from, to)
-        if not point or not normal then return end
-        local wPos = copy(point)
-        local wNorm = normalize(copy(normal))
-        local gx = math.floor((wPos.X - center.X) * invCell)
-        local gy = math.floor((wPos.Y - center.Y) * invCell)
-        local gz = math.floor((wPos.Z - center.Z) * invCell)
-        for ox = -1, 1 do
-            for oy = -1, 1 do
-                for oz = -1, 1 do
-                    local bucket = grid[cellKey(gx + ox, gy + oy, gz + oz)]
-                    if bucket then
-                        for _, existing in ipairs(bucket) do
-                            local d = sub(wPos, existing.initWorldPos)
-                            if dot(d, d) < dedupDistSq
-                                and dot(wNorm, existing.initWorldNorm) > 0.95
-                                and math.abs(dot(d, existing.initWorldNorm)) < planeTol then
-                                return
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        local lPos = copy(kmath:InverseTransformLocation(transform, wPos))
-        local lNorm = normalize(copy(kmath:InverseTransformDirection(transform, wNorm)))
-        local vPos = copy(world:GlobalToLocalFloatBP(wPos))
-        local patch = {
-            initWorldPos = wPos,
-            initWorldNorm = wNorm,
-            localPos = lPos,
-            localNormal = lNorm,
-            dirBucket = dirKey(lNorm),
-            voxelPos = vPos,
-            tangent = tangentFor(lNorm),
-            dt = 0,
-            move = 0,
-            accum = 0,
-            done = false,
-        }
-        patches[#patches + 1] = patch
-        local gk = cellKey(gx, gy, gz)
-        local bucket = grid[gk]
-        if not bucket then
-            bucket = {}
-            grid[gk] = bucket
-        end
-        bucket[#bucket + 1] = patch
-    end
-
+    -- 直接在世界坐标系生成 AABB 采样射线，省去数千次 kmath:TransformLocation 反射调用，并支持按帧预算分片执行。
+    local rays = {}
     -- 1. 六个正交方向网格采样
     for axis = 1, 3 do
         local a, b = axis % 3 + 1, (axis + 1) % 3 + 1
         local nx = math.max(3, math.min(24, math.ceil(2 * e[a] / spacing)))
         local ny = math.max(3, math.min(24, math.ceil(2 * e[b] / spacing)))
-        local dx = 2 * e[a] / nx / minScale
-        local dy = 2 * e[b] / ny / minScale
-        local dist = e[axis] / minScale + 2 * voxelSize
+        local wDx = 2 * e[a] / nx
+        local wDy = 2 * e[b] / ny
+        local wDist = e[axis] + 2 * voxelWorldSize
+        local axA, axB, axN = axes[a], axes[b], axes[axis]
 
         for sign = -1, 1, 2 do
-            local out = add(vec(0, 0, 0), basis[axis], sign)
+            local sDist = sign * wDist
             for ix = 1, nx do
+                local ox = (ix - (nx + 1) * 0.5) * wDx
+                local baseX = center.X + axA.X * ox
+                local baseY = center.Y + axA.Y * ox
+                local baseZ = center.Z + axA.Z * ox
                 for iy = 1, ny do
-                    local mid = add(add(origin, basis[a], (ix - (nx + 1) / 2) * dx), basis[b], (iy - (ny + 1) / 2) * dy)
-                    local from = copy(kmath:TransformLocation(transform, add(mid, out, dist)))
-                    local to = copy(kmath:TransformLocation(transform, add(mid, out, -dist)))
-                    tryAddHit(from, to)
+                    local oy = (iy - (ny + 1) * 0.5) * wDy
+                    local mx = baseX + axB.X * oy
+                    local my = baseY + axB.Y * oy
+                    local mz = baseZ + axB.Z * oy
+                    local dx, dy, dz = axN.X * sDist, axN.Y * sDist, axN.Z * sDist
+                    rays[#rays + 1] = {
+                        {X = mx + dx, Y = my + dy, Z = mz + dz},
+                        {X = mx - dx, Y = my - dy, Z = mz - dz},
+                    }
                 end
             end
         end
     end
 
     -- 2. 八个斜角对角方向补采，专门覆盖宝石冠部/亭部 45 度斜面
-    local diagDist = (len(vec(half.X, half.Y, half.Z)) / minScale) + 2 * voxelSize
+    local diagDist = (len(half) + 2 * voxelWorldSize) * INV_SQRT3
     for sx = -1, 1, 2 do
         for sy = -1, 1, 2 do
             for sz = -1, 1, 2 do
-                local out = normalize(add(add(add(vec(0, 0, 0), basis[1], sx), basis[2], sy), basis[3], sz))
-                local from = copy(kmath:TransformLocation(transform, add(origin, out, diagDist)))
-                local to = copy(kmath:TransformLocation(transform, add(origin, out, -diagDist)))
-                tryAddHit(from, to)
+                local dx, dy, dz = sx * diagDist, sy * diagDist, sz * diagDist
+                rays[#rays + 1] = {
+                    {X = center.X + dx, Y = center.Y + dy, Z = center.Z + dz},
+                    {X = center.X - dx, Y = center.Y - dy, Z = center.Z - dz},
+                }
             end
         end
     end
 
-    if #patches == 0 then
-        logOnce('emptyPlan', ('抛光石全抛：未命中任何可抛光表面（chunks=%d, half=%.2f/%.2f/%.2f）'):format(#chunks, half.X, half.Y, half.Z))
-        return nil
-    end
     local fullBrushVoxels = math.max(4, math.floor(math.pi * rVoxel * rVoxel * 0.75))
     local voxelNum = valid(oreData) and oreData.TotalVoxelNum or nil
-    logFn(('抛光石全抛：已采样 %d 个表面区域（真实半径 %.2f 体素 / %.2f cm，间距 %.2f cm）'):format(#patches, rVoxel, rWorld, spacing))
-    return {
+    local plan = {
         worldAddr = world:GetAddress(),
         voxelNum = voxelNum,
         rVoxel = rVoxel,
         rWorld = rWorld,
+        spacing = spacing,
         fullBrushVoxels = fullBrushVoxels,
-        patches = patches,
+        patches = {},
+        chunks = chunks,
+        chunkCount = #chunks,
+        rays = rays,
+        scanIdx = 1,
+        scanDone = false,
+        scanCenter = copy(center),
+        scanHalf = copy(half),
+        dedupDistSq = dedup * dedup,
+        invCell = 1.0 / dedup,
+        planeTol = voxelWorldSize * 0.7,
+        grid = {},
         cursor = 1,
         repairedVoxels = 0,
         repairedDirs = {},
@@ -450,6 +510,11 @@ local function buildPlan(world, owner, details, oreData)
         nextLogTime = 0,
         allDoneLogged = false,
     }
+    stepScan(plan, world, kmath, os.clock() + SCAN_FRAME_BUDGET)
+    if plan.scanDone and #plan.patches == 0 then
+        return nil
+    end
+    return plan
 end
 
 local function sameSurface(world, oreData)
@@ -556,12 +621,20 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
         logOnce('noDetails', '抛光石全抛：无法读取工具 Details 参数')
         return
     end
-    local plan = getPlan(target, owner, details, oreData)
-    if not plan or #plan.patches == 0 then return end
-    if origRepaired > 0 then plan.hadRepair = true end
-
-    local kmath = StaticFindObject(MATH_PATH)
+    local kmath = getKmath()
     if not valid(kmath) then return end
+
+    local plan = getPlan(target, owner, details, oreData)
+    if not plan then return end
+    if not plan.scanDone then
+        stepScan(plan, target, kmath, os.clock() + SCAN_FRAME_BUDGET)
+        if plan.scanDone and #plan.patches == 0 then
+            cache = nil
+            return
+        end
+    end
+    if #plan.patches == 0 then return end
+    if origRepaired > 0 then plan.hadRepair = true end
 
     -- 保存原版 HitResult（含 FaceIndex），确保结束后 100% 恢复
     local savedFaceIdx = hasFaceIdxProp and station.CT_FaceIndex or nil
@@ -585,6 +658,7 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
         end
     end
     if activeTotal == 0 then
+        if not plan.scanDone then return end
         if origRepaired <= 0 then
             -- 原版当前无修复：同一目标已完成，解除上次同点保护，后续新损伤可重新开启
             plan.blockedPoint = nil
@@ -622,11 +696,13 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
     local extraRepaired = 0
     local extraActiveDt = 0
     local transform = target:GetTransform()
+    local scrubDeadline = os.clock() + SCRUB_FRAME_BUDGET
 
     reentering = true
     local okRun, errRun = pcall(function()
         for _ = 1, total do
             if executed >= BATCH then break end
+            if executed >= 1 and os.clock() >= scrubDeadline then break end
             if hasDur then
                 local projectedDt = (origRepaired > 0) and (dt + extraActiveDt) or math.max(dt, extraActiveDt)
                 if startDur + WHETSTONE_DURABILITY_PER_SEC * projectedDt <= 0 then
@@ -756,7 +832,7 @@ local function onPostScrub(selfP, stationP, targetP, oreDataP, detailsP, countP,
             logFn(('抛光石全抛进度：累计补修 %d 体素 · %d 朝向 · 已达下限 %d/%d 区域'):format(
                 plan.repairedVoxels, plan.repairedDirCount, plan.doneCount, total))
         end
-    elseif plan.doneCount >= total and not plan.allDoneLogged and plan.repairedVoxels > 0 then
+    elseif plan.scanDone and plan.doneCount >= total and not plan.allDoneLogged and plan.repairedVoxels > 0 then
         plan.allDoneLogged = true
         logFn(('抛光石全抛完成：累计补修 %d 体素 · %d 朝向 · 全部 %d 区域均达 8%% 下限'):format(
             plan.repairedVoxels, plan.repairedDirCount, total))
@@ -808,7 +884,7 @@ function M.getStatus(ore)
         M.resetCache()
     end
     local total = cache and #cache.patches or 0
-    local finished = cache ~= nil and total > 0 and cache.doneCount >= total
+    local finished = cache ~= nil and cache.scanDone == true and total > 0 and cache.doneCount >= total
     local pristine = finished and not cache.hadRepair
     return {
         enabled = enabled,
@@ -856,6 +932,7 @@ function M._resetForTest()
     reentering = false
     preState = nil
     cache = nil
+    cachedChunkClass, cachedKmath = nil, nil
 end
 
 return M
