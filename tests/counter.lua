@@ -1824,8 +1824,42 @@ assert(check('merchant panel hides counter tags and card readout, then restores 
     currentPawn=walking;desk.GuestOnTable=false;refresh()
     own({relic=true,corruption=true,activation=true,light=true})
 end))
+local tSaw=check('workbench saw row tracks held saw, runs actions and disables when locked',function()
+    newPanels()
+    local o=ore(true,420,false)
+    o.AsGood=false
+    workbench.CurrentVoxelWorldCtl=o;workbench['WBP Info Click Ore']=card;card['Voxel World Ctl']=o
+    local tool=obj({StableSawBaseBlade=vec(1,0,0),StableSawBaseCut=vec(0,1,0),SawDirectionStep=2,
+        bTransformLocked=false,bSawing=false})
+    function tool:GetFullName() return 'BP_Tool_CopingSaw_Separation_C /Game/Test' end
+    local oldTool=mockHandling.tool
+    mockHandling.tool=tool
+    currentPawn=workbench;refresh()
+    local win=viewportWidgets[1]
+    assert(findButton('直切 1/3',win),'saw plane label missing on workbench')
+    assert(findButton('下一切面',win) and findButton('换侧进刀',win),'saw actions missing on workbench')
+    t=t+1
+    findButton('下一切面',win):click();pause()
+    assert(findButton('直切 2/3',win),'nextPlane did not update plane label')
+    assert(hasText(win,'线锯：直切 2/3'),'saw notice banner missing')
+    t=t+1
+    findButton('直切 2/3',win):click();pause()
+    assert(findButton('斜面 1/6',win),'toggleKind did not jump to diagonal plane')
+    local cut=vec(tool.StableSawBaseCut.X,tool.StableSawBaseCut.Y,tool.StableSawBaseCut.Z)
+    t=t+1
+    findButton('换侧进刀',win):click();pause()
+    local after=tool.StableSawBaseCut
+    assert(after.X==-cut.X and after.Y==-cut.Y and after.Z==-cut.Z,'flipCut did not invert base cut')
+    assert(findButton('斜面 1/6',win),'flipCut changed plane')
+    tool.bTransformLocked=true;t=t+1;refresh()
+    for _,label in ipairs({'斜面 1/6','下一切面','换侧进刀'}) do
+        assert(findButton(label,win)._isEnabled==false,'locked saw control stayed enabled: '..label)
+    end
+    tool.bTransformLocked=false;mockHandling.tool=oldTool
+    currentPawn=walking;workbench.CurrentVoxelWorldCtl=nil;workbench['WBP Info Click Ore']=nil;refresh()
+end)
 assert(tAccess and tNoTools and tPrecision)
-assert(tDrill and tPersistent)
+assert(tDrill and tPersistent and tSaw)
 assert(tReload and tFast and tKnown and tPreview and tNear)
 assert(tLoupe and tLoupeBatch and tBoundsRetry and tLoupeStop and tObserveStop and tBenchLoupe)
 assert(tStorage and tIdle and tTaken and tCut and tReused and tSeparate and tFlag and tToggle and tBenchTools)

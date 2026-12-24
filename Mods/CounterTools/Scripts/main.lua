@@ -2,6 +2,7 @@ local Surface = require('surface')
 local Loupe = require('loupe')
 local Polish = require('polish')
 local Precision = require('precision')
+local Saw = require('saw')
 local Panel = require('panel')
 local Tools = require('tools')
 local Shop = require('shop')
@@ -36,6 +37,7 @@ local wantInspect = false
 local wantToggleLight = false
 local wantBenchInspect = false
 local wantBenchLight = false
+local wantSawAction = nil
 local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
@@ -1431,6 +1433,7 @@ local function buildWorkbenchViewModel(ore, coatOn)
         polishWarn = polishWarn,
         coatOn = coatOn,
         lightBusy = benchJob ~= nil,
+        saw = Saw.getState(),
         autoInspect = autoInspectBench,
         settingsOpen = benchSettingsOpen,
         showTags = showBenchTags,
@@ -1443,6 +1446,7 @@ end
 local function bindTools()
     local bench = activeMode == 'workbench'
     guarded(Precision.bind, activeStation, activePlayer, bench and precisionEnabled, bench and drillEnabled, bench and precisionChainEnabled)
+    guarded(Saw.bind, bench and activeStation or nil, bench and activePlayer or nil)
 end
 
 local workbenchHandlers = {
@@ -1476,6 +1480,9 @@ local workbenchHandlers = {
         drillEnabled = isOn and true or false
         saveSettings()
         bindTools()
+    end,
+    onSawAction = function(cmd)
+        wantSawAction = cmd
     end,
 }
 local shopHandlers = {
@@ -1593,7 +1600,10 @@ refreshUI = function()
         nextPresetRead = 0
         Panel.hideAdornmentOutfit()
     end
-    if changed then guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled) end
+    if changed then
+        guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled)
+        guarded(Saw.bind, mode=='workbench' and station or nil, mode=='workbench' and player or nil)
+    end
     if mode and (changed or (os.clock() >= nextTools and (mode ~= 'workbench' or os.clock() >= benchBusyUntil))) then
         refreshTools(changed)
     end
@@ -1612,6 +1622,7 @@ refreshUI = function()
             Polish.resetCache()
             lastBenchOre, benchDetectStatus, benchLightStatus, benchNextTags = nil, nil, nil, nil
             autoBenchKey = nil
+            wantSawAction = nil
         end
         if mode ~= 'counter' and mode ~= 'workbench' then
             Panel.hideOreTags()
@@ -1722,6 +1733,7 @@ loadSettings()
 loadDetections()
 Polish.setEnabled(true)
 Polish.setLogger(log)
+Saw.setLogger(log)
 Panel.setLogger(log)
 Outfit.setNotifier(function(player, text)
     return Panel.showToast(player, player, text)
@@ -1732,6 +1744,15 @@ local function tick()
     local now = os.clock()
     guarded(Panel.tickToast, now)
     if activeMode or outfitPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil) end
+    if activeMode == 'workbench' then
+        local okSaw, sawUpdated, sawMsg = pcall(Saw.step)
+        if not okSaw then
+            log('线锯切面辅助异常：' .. tostring(sawUpdated))
+        elseif sawUpdated then
+            if sawMsg then setBenchBanner(sawMsg, 2.5, 'detect') end
+            guarded(refreshUI)
+        end
+    end
     if activeMode == 'workbench' and (precisionEnabled or drillEnabled) then
         local ok, err = pcall(Precision.step)
         if not ok then
@@ -1767,6 +1788,12 @@ local function tick()
     if wantBenchLight then
         wantBenchLight = false
         guarded(toggleBenchLight)
+        guarded(refreshUI)
+    end
+    if wantSawAction then
+        local cmd = wantSawAction
+        wantSawAction = nil
+        guarded(Saw.action, cmd)
         guarded(refreshUI)
     end
     if wantLoupe then

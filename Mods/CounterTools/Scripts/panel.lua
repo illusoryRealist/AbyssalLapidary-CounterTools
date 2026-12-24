@@ -410,6 +410,7 @@ local function recVisible(rec)
     if not p then return true end
     if p.visible == false then return false end
     if rec.inSettings and not p.settingsOpen then return false end
+    if rec.inSaw and not p.sawActive then return false end
     if rec.inRows and p.enabled == false then return false end
     return true
 end
@@ -503,7 +504,7 @@ local function destroyToolbar(ui)
     if not ui then return end
     -- 读档后旧控件可能已失效，按注册时保存的引用清理，不再读取旧控件地址。
     for key, rec in pairs(btnCallbacks) do
-        if rawequal(rec.widget, ui.btnInspect) or rawequal(rec.widget, ui.btnLight)
+        if rawequal(rec.panel, ui) or rawequal(rec.widget, ui.btnInspect) or rawequal(rec.widget, ui.btnLight)
             or rawequal(rec.widget, ui.btnLoupe) or rawequal(rec.widget, ui.btnSettings) then
             btnCallbacks[key] = nil
         end
@@ -1023,10 +1024,26 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     addHChild(settingsBar, tglPin, 0, 0, 2)
     addVChild(root, settingsBar, 3, 0)
 
+    local initSaw = type(vm.saw) == 'table' and vm.saw.active == true
+    local sawBar = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() sawBar:SetVisibility(initSaw and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    local function fireSaw(cmd)
+        local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onSawAction
+        if fn then fn(cmd) end
+    end
+    local sawPlaneBox, btnSawPlane = makeButton(ctx, player, win, '待贴合', 96, 26, function() fireSaw('toggleKind') end, PATH_STYLE_SS)
+    local sawNextBox, btnSawNext = makeButton(ctx, player, win, '下一切面', 88, 26, function() fireSaw('nextPlane') end, PATH_STYLE_SS)
+    local sawFlipBox, btnSawFlip = makeButton(ctx, player, win, '换侧进刀', 88, 26, function() fireSaw('flipCut') end, PATH_STYLE_SS)
+    addHChild(sawBar, sawPlaneBox, 0, 6, 2)
+    addHChild(sawBar, sawNextBox, 0, 6, 2)
+    addHChild(sawBar, sawFlipBox, 0, 0, 2)
+    addVChild(root, sawBar, 3, 0)
+
     local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
     pcall(function() statusText:SetVisibility(VIS_COLLAPSED) end)
     addVChild(root, statusText, 2, 0)
 
+    local sawButtons = {btnSawPlane, btnSawNext, btnSawFlip}
     workbenchUI = {
         win = win,
         root = root,
@@ -1041,6 +1058,13 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         btnSettings = btnSettings,
         settingsBar = settingsBar,
         settingsOpen = initOpen,
+        sawBar = sawBar,
+        sawActive = initSaw,
+        btnSawPlane = btnSawPlane,
+        sawButtons = sawButtons,
+        sawLabel = nil,
+        sawDiag = nil,
+        sawLocked = nil,
         tglPrecision = tglPrecision,
         precisionRec = precisionRec,
         tglChain = tglChain,
@@ -1062,6 +1086,10 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     for _, btn in ipairs({btnInspect, btnLight, btnLoupe, btnSettings}) do
         local rec = btnCallbacks[addr(btn)]
         if rec then rec.panel = workbenchUI end
+    end
+    for _, btn in ipairs(sawButtons) do
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel, rec.inSaw = workbenchUI, true end
     end
     for _, rec in ipairs({precisionRec, chainRec, drillRec}) do
         rec.panel = workbenchUI
@@ -1162,6 +1190,31 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         if ui.drillRec.lastOn ~= drillOn then
             ui.drillRec.lastOn = drillOn
             pcall(function() ui.tglDrill:SetIsOn(drillOn, false, false) end)
+        end
+    end
+    local saw = type(vm.saw) == 'table' and vm.saw.active == true and vm.saw or nil
+    local sawOn = saw ~= nil
+    if ui.sawActive ~= sawOn then
+        ui.sawActive = sawOn
+        pcall(function() ui.sawBar:SetVisibility(sawOn and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    end
+    if sawOn then
+        local sawLabel = saw.label or '待贴合'
+        if ui.sawLabel ~= sawLabel then
+            ui.sawLabel = sawLabel
+            setButtonLabel(ui.btnSawPlane, sawLabel)
+        end
+        local isDiag = saw.kind == 'diag'
+        if ui.sawDiag ~= isDiag then
+            ui.sawDiag = isDiag
+            pcall(function() ui.btnSawPlane:SetSelected(isDiag) end)
+        end
+        local locked = saw.locked == true
+        if ui.sawLocked ~= locked then
+            ui.sawLocked = locked
+            for _, btn in ipairs(ui.sawButtons) do
+                pcall(function() btn:SetIsEnabled(not locked) end)
+            end
         end
     end
     -- 空闲时收起状态行；仅在有进度、提示、抛光告警或结果时显示。

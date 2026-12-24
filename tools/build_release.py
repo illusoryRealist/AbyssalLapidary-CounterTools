@@ -37,7 +37,7 @@ def add_file(zf, src, arcname):
 def add_mod(zf):
     base = ROOT / "Mods" / "CounterTools"
     add_file(zf, base / "enabled.txt", "CounterTools/enabled.txt")
-    for name in ("main.lua", "panel.lua", "outfit.lua", "loupe.lua", "polish.lua", "surface.lua", "tools.lua", "precision.lua", "shop.lua"):
+    for name in ("main.lua", "panel.lua", "outfit.lua", "loupe.lua", "polish.lua", "surface.lua", "tools.lua", "precision.lua", "saw.lua", "shop.lua"):
         add_file(zf, base / "Scripts" / name, f"CounterTools/Scripts/{name}")
 
 

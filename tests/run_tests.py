@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 SUITES = [
-    ("panel", 24),
-    ("counter", 50),
+    ("panel", 25),
+    ("counter", 51),
     ("loupe", 27),
     ("outfit", 12),
     ("display", 20),
@@ -25,6 +25,7 @@ SUITES = [
     ("tools", 4),
     ("precision", 21),
     ("shop", 11),
+    ("saw", 8),
 ]
 
 HARNESS = r"""

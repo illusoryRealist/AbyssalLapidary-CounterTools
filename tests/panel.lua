@@ -242,7 +242,7 @@ local function resetAll()
 end
 
 local function makeHandlers()
-    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, chain = 0, autoInspect = 0, settings = 0, move = 0}, moves = {}}
+    local h = {calls = {inspect = 0, light = 0, pin = 0, coat = 0, loupe = 0, chain = 0, autoInspect = 0, settings = 0, saw = 0, move = 0}, moves = {}}
     h.onInspect = function() h.calls.inspect = h.calls.inspect + 1 end
     h.onToggleLight = function() h.calls.light = h.calls.light + 1 end
     h.onTogglePin = function() h.calls.pin = h.calls.pin + 1 end
@@ -250,6 +250,7 @@ local function makeHandlers()
     h.onToggleSettings = function() h.calls.settings = h.calls.settings + 1 end
     h.onLoupe = function() h.calls.loupe = h.calls.loupe + 1 end
     h.onTogglePrecisionChain = function() h.calls.chain = h.calls.chain + 1 end
+    h.onSawAction = function(cmd) h.calls.saw = h.calls.saw + 1; h.calls.sawCmd = cmd end
     h.onMove = function(pos)
         h.calls.move = h.calls.move + 1
         h.moves[#h.moves + 1] = pos
@@ -737,10 +738,12 @@ check('workbench uses compact action, tool and collapsible settings rows', funct
     local win = viewportWidgets[2]
     local root = win.NamedSlot._content
     local actionRow, toolsRow, settingsRow = root._children[1], root._children[2], root._children[3]
+    local sawRow = root._children[4]
     assert(#actionRow._children == 5, 'first workbench row should have handle, three actions and settings')
     assert(#toolsRow._children == 3, 'second workbench row should have three tool toggles')
     assert(#settingsRow._children == 2, 'settings row should have auto-inspect and show-tags toggles')
     assert(settingsRow._vis == 1, 'settings row should start collapsed')
+    assert(sawRow and #sawRow._children == 3 and sawRow._vis == 1, 'saw row should start collapsed with three buttons')
     assert(findToggle('显示悬浮', win):GetParent() == settingsRow, 'tag toggle moved to wrong row')
     assert(findToggle('自动检测', win):GetParent() == settingsRow, 'auto-inspect toggle moved to wrong row')
     for _, label in ipairs({'小凿自动停', '同矿续', '手钻单发'}) do
@@ -784,6 +787,42 @@ check('auto-inspect and settings toggles are wired on both toolbars',function()
     assert(benchToggle.IsOn==true,'workbench auto-inspect toggle did not reflect vm')
     benchToggle.IsOn=false;panel.pollInputs()
     assert(autoCalls==2 and autoOn==false,'workbench auto-inspect callback missing')
+end)
+
+check('workbench saw row appears with a held saw and routes all three actions', function()
+    resetAll()
+    local ctx, player = obj(), obj()
+    local h = makeHandlers()
+    panel.updateWorkbench(ctx, player, workbenchVM(), h)
+    local win = viewportWidgets[1]
+    local sawBar = win.NamedSlot._content._children[4]
+    assert(sawBar._vis == 1, 'saw row should start collapsed without a saw')
+    local planeBtn = assert(findButton('待贴合', win), 'pending saw label missing')
+    local nextBtn = assert(findButton('下一切面', win), 'next plane button missing')
+    local flipBtn = assert(findButton('换侧进刀', win), 'flip cut button missing')
+    assert(planeBtn:GetParent():GetParent() == sawBar and nextBtn:GetParent():GetParent() == sawBar
+        and flipBtn:GetParent():GetParent() == sawBar, 'saw buttons moved to wrong row')
+    local function pressClick(btn)
+        now = now + 1
+        press(btn); panel.pollInputs()
+        release(btn); panel.pollInputs()
+    end
+    pressClick(nextBtn)
+    assert(h.calls.saw == 0, 'hidden saw row fired action')
+    panel.updateWorkbench(ctx, player, workbenchVM({saw = {active = true, label = '待贴合', kind = nil, locked = false, axisTag = '+X', step = 0}}), h)
+    assert(sawBar._vis == 4, 'saw row did not show for active saw')
+    assert(planeBtn._isEnabled ~= false, 'unlocked saw buttons disabled')
+    pressClick(planeBtn); pressClick(nextBtn); pressClick(flipBtn)
+    assert(h.calls.saw == 3 and h.calls.sawCmd == 'flipCut', 'saw action routing wrong')
+    panel.updateWorkbench(ctx, player, workbenchVM({saw = {active = true, label = '斜面 1/6', kind = 'diag', locked = false, axisTag = '+Y', step = 2}}), h)
+    local diagBtn = assert(findButton('斜面 1/6', win), 'saw label did not update')
+    assert(diagBtn._selected == true, 'diagonal plane not selected')
+    panel.updateWorkbench(ctx, player, workbenchVM({saw = {active = true, label = '斜面 1/6', kind = 'diag', locked = true, axisTag = '+Y', step = 2}}), h)
+    for _, b in ipairs({diagBtn, nextBtn, flipBtn}) do
+        assert(b._isEnabled == false, 'locked saw button should be disabled')
+    end
+    panel.updateWorkbench(ctx, player, workbenchVM(), h)
+    assert(sawBar._vis == 1, 'saw row did not collapse after unequip')
 end)
 
 local function shopVM(over)
