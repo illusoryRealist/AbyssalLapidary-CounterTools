@@ -7,6 +7,7 @@ local Panel = require('panel')
 local Tools = require('tools')
 local Shop = require('shop')
 local Outfit = require('outfit')
+local Crusher = require('crusher')
 
 local GROUPS = 'VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA'
 local ORES = 'VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA'
@@ -23,21 +24,23 @@ local precisionEnabled, precisionChainEnabled, drillEnabled = true, false, false
 local counterPosition, benchPosition, shopPosition
 local shopActive = false
 local lastBenchCount, benchBusyUntil = nil, 0
-local autoCounterWho, autoCounterKeys = nil, {}
-local hydratedCounterWho = nil
-local autoBenchKey = nil
+local auto = {
+    counterWho = nil, counterKeys = {},
+    wasPlacing = false, settleUntil = 0, settleDelay = 0.35,
+    hydratedWho = nil, benchKey = nil,
+    wantCounter = false, wantBench = false,
+}
 local savedDetections, savedDetectionSeq = {}, 0
+local detectionsDirty, detectionsFlushAt = false, 0
 local MAX_SAVED_DETECTIONS = 2000
 local refreshUI
 local tempStatus, tempStatusUntil = nil, 0
 local activeMode = nil
 local activeStation = nil
 local activePlayer = nil
-local wantInspect = false
-local wantToggleLight = false
-local wantBenchInspect = false
-local wantBenchLight = false
-local wantSawAction = nil
+local activePawn = nil
+local crusherPageOpen = false
+local want = { inspect = false, toggleLight = false, benchInspect = false, benchLight = false, sawAction = nil, loupe = nil }
 local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
@@ -133,7 +136,9 @@ local function loadDetections()
         if type(data) ~= 'table' then return end
         local maxSeq = 0
         for guid, entry in pairs(data) do
-            if type(guid) == 'string' and #guid == 32 and type(entry) == 'table' and type(entry.result) == 'string' then
+            local hasRes = type(entry) == 'table' and type(entry.result) == 'string'
+            local hasMerchant = type(entry) == 'table' and type(entry.merchant) == 'string' and entry.merchant ~= ''
+            if type(guid) == 'string' and #guid == 32 and (hasRes or hasMerchant) then
                 local seq = type(entry.seq) == 'number' and entry.seq or 0
                 if seq > maxSeq then maxSeq = seq end
                 savedDetections[guid] = entry
@@ -162,9 +167,12 @@ local function saveDetections()
         for _, item in ipairs(list) do
             local e = item.entry
             local fields = {
-                'result=' .. quoteStr(e.result),
                 'seq=' .. tostring(item.seq),
             }
+            if type(e.result) == 'string' then fields[#fields + 1] = 'result=' .. quoteStr(e.result) end
+            if type(e.merchant) == 'string' and e.merchant ~= '' then
+                fields[#fields + 1] = 'merchant=' .. quoteStr(e.merchant)
+            end
             if e.relic ~= nil then fields[#fields + 1] = 'relic=' .. serializeVal(e.relic) end
             if e.corruption ~= nil then fields[#fields + 1] = 'corruption=' .. serializeVal(e.corruption) end
             if e.activation ~= nil then fields[#fields + 1] = 'activation=' .. serializeVal(e.activation) end
@@ -186,19 +194,31 @@ local function saveDetections()
         local f = assert(io.open(p, 'w'))
         f:write(table.concat(lines, '\n'))
         f:close()
+        detectionsDirty, detectionsFlushAt = false, 0
     end)
     if not ok then log('原石检测记录保存失败：' .. tostring(err)) end
 end
 
+local function flushDetectionsIfDue(now)
+    if detectionsDirty and now >= detectionsFlushAt then
+        saveDetections()
+    end
+end
+
 local function applySavedDetection(r, entry)
     if not r or not entry then return end
-    r.result = entry.result
-    r.relic = entry.relic
-    r.corruption = entry.corruption
-    r.activation = entry.activation
-    r.activationRatio = entry.activationRatio
-    r.detectCount = entry.detectCount
-    r.stale = entry.stale == true
+    if type(entry.result) == 'string' then
+        r.result = entry.result
+        r.relic = entry.relic
+        r.corruption = entry.corruption
+        r.activation = entry.activation
+        r.activationRatio = entry.activationRatio
+        r.detectCount = entry.detectCount
+        r.stale = entry.stale == true
+    end
+    if type(entry.merchant) == 'string' and entry.merchant ~= '' and not r.merchant then
+        r.merchant = entry.merchant
+    end
     if not r.colors and type(entry.colors) == 'table' and #entry.colors > 0 then
         local copy = {}
         for i = 1, #entry.colors do copy[i] = entry.colors[i] end
@@ -208,7 +228,7 @@ end
 
 local function sameDetectionEntry(a, b)
     if not a or not b then return false end
-    if a.result ~= b.result or a.relic ~= b.relic or a.corruption ~= b.corruption
+    if a.result ~= b.result or a.merchant ~= b.merchant or a.relic ~= b.relic or a.corruption ~= b.corruption
         or a.activation ~= b.activation or a.activationRatio ~= b.activationRatio
         or a.detectCount ~= b.detectCount or (a.stale == true) ~= (b.stale == true) then
         return false
@@ -223,29 +243,58 @@ local function sameDetectionEntry(a, b)
 end
 
 local function recordDetection(ore, r, deferSave)
-    if not r or not r.result then return false end
+    if not r then return false end
+    local merchantName = (type(r.merchant) == 'string' and r.merchant ~= '') and r.merchant or nil
+    if not r.result and not merchantName then return false end
     local guid = oreGuid(ore)
     if not guid then return false end
+    local prev = savedDetections[guid]
     local colorsCopy
     if type(r.colors) == 'table' and #r.colors > 0 then
         colorsCopy = {}
         for i = 1, #r.colors do colorsCopy[i] = r.colors[i] end
+    elseif prev and type(prev.colors) == 'table' and #prev.colors > 0 then
+        colorsCopy = {}
+        for i = 1, #prev.colors do colorsCopy[i] = prev.colors[i] end
     end
-    local entry = {
-        result = r.result,
-        relic = r.relic,
-        corruption = r.corruption,
-        activation = r.activation,
-        activationRatio = r.activationRatio,
-        detectCount = r.detectCount,
-        stale = r.stale == true,
-        colors = colorsCopy,
-    }
-    if sameDetectionEntry(savedDetections[guid], entry) then return false end
+    local finalMerchant = merchantName or (prev and prev.merchant)
+    if finalMerchant and not r.merchant then r.merchant = finalMerchant end
+    local entry
+    if r.result then
+        entry = {
+            result = r.result,
+            merchant = finalMerchant,
+            relic = r.relic,
+            corruption = r.corruption,
+            activation = r.activation,
+            activationRatio = r.activationRatio,
+            detectCount = r.detectCount,
+            stale = r.stale == true,
+            colors = colorsCopy,
+        }
+    else
+        entry = {
+            result = prev and prev.result or nil,
+            merchant = finalMerchant,
+            relic = prev and prev.relic or nil,
+            corruption = prev and prev.corruption or nil,
+            activation = prev and prev.activation or nil,
+            activationRatio = prev and prev.activationRatio or nil,
+            detectCount = prev and prev.detectCount or nil,
+            stale = prev and (prev.stale == true) or false,
+            colors = colorsCopy,
+        }
+    end
+    if sameDetectionEntry(prev, entry) then return false end
     savedDetectionSeq = savedDetectionSeq + 1
     entry.seq = savedDetectionSeq
     savedDetections[guid] = entry
-    if not deferSave then saveDetections() end
+    if deferSave == 'debounce' then
+        detectionsDirty = true
+        detectionsFlushAt = os.clock() + 1.0
+    elseif not deferSave then
+        saveDetections()
+    end
     return true
 end
 
@@ -259,6 +308,7 @@ local function loadSettings()
         if type(cfg) == 'table' then
             Shop.load(cfg)
             Outfit.load(cfg)
+            Crusher.load(cfg)
             local legacy = cfg.showTags
             if legacy == nil then legacy = cfg.pinInfo end
             if cfg.showCounterTags ~= nil then
@@ -293,10 +343,10 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, autoInspectCounter = %s, autoInspectBench = %s, benchSettingsOpen = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s, %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, autoInspectCounter = %s, autoInspectBench = %s, benchSettingsOpen = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s, %s, %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(autoInspectCounter), tostring(autoInspectBench),
             tostring(benchSettingsOpen), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings(), Outfit.settings())
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings(), Outfit.settings(), Crusher.settings())
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -306,6 +356,34 @@ end
 
 local function merchant(desk)
     return desk.CurrentGuest[MERCHANT]
+end
+
+local function merchantDisplayName(m)
+    if not valid(m) then return nil end
+    local ok, name = pcall(function()
+        local n = m.Name
+        if type(n) == 'string' then return n end
+        if n and n.ToString then return n:ToString() end
+    end)
+    if ok and type(name) == 'string' then
+        name = name:match('^%s*(.-)%s*$')
+        if name ~= '' then return name end
+    end
+    return nil
+end
+
+local function oreMerchantName(ore, fallbackMerchant)
+    if valid(ore) then
+        local ok, m = pcall(function() return ore.OreMerchant end)
+        if ok and valid(m) then
+            local name = merchantDisplayName(m)
+            if name then return name end
+        end
+    end
+    if fallbackMerchant then
+        return merchantDisplayName(fallbackMerchant)
+    end
+    return nil
 end
 
 -- 上柜使用商人队列的第 0 组。UE4SS 的 TArray 下标从 1 开始。
@@ -355,6 +433,57 @@ local function hasCounterOres(desk)
     return ok and found == true
 end
 
+-- 判断柜台在售矿石是否已真正摆上桌面并结束落桌动画（排除对话期、摆矿前 0.2s 暂存点与 TweeningPlaceOnGround）。
+local function counterOresReady(desk, curMerchant)
+    if not valid(desk) or not desk.GuestOnTable or desk.InShowingGuest then return false, 'idle' end
+    if desk.ShowingOres then return false, 'placing' end
+    if not valid(curMerchant) or not desk.VoxelWorldCtlsArrayss then return false, 'empty' end
+    local ok, ready, reason = pcall(function()
+        local entry = desk.VoxelWorldCtlsArrayss:Find(curMerchant)
+        if not entry then return false, 'empty' end
+        local groups = entry:get()[GROUPS]
+        if not groups or #groups == 0 then return false, 'empty' end
+        local ores = groups[1][ORES]
+        if not ores or #ores == 0 then return false, 'empty' end
+        local tempLoc = nil
+        local tempTarget = desk.OreTempStoreTarget
+        if valid(tempTarget) and tempTarget.K2_GetActorLocation then
+            local okT, tLoc = pcall(function() return tempTarget:K2_GetActorLocation() end)
+            if okT and tLoc and type(tLoc.X) == 'number' and type(tLoc.Y) == 'number' and type(tLoc.Z) == 'number' then
+                tempLoc = { X = tLoc.X, Y = tLoc.Y, Z = tLoc.Z }
+            end
+        end
+        local inspected = id(desk.InspectedOre)
+        local count = 0
+        for i = 1, #ores do
+            local o = ores[i]
+            if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
+                and (not o.AsWorkbenchTarget or id(o) == inspected) then
+                local okTw, tw = pcall(function() return o.TweeningPlaceOnGround end)
+                if (okTw and type(tw) == 'boolean' and tw == true) or o.Calculating == true then
+                    return false, 'placing'
+                end
+                if tempLoc and o.K2_GetActorLocation then
+                    local okLoc, loc = pcall(function() return o:K2_GetActorLocation() end)
+                    if okLoc and loc then
+                        local dx = (tonumber(loc.X) or 0) - tempLoc.X
+                        local dy = (tonumber(loc.Y) or 0) - tempLoc.Y
+                        local dz = (tonumber(loc.Z) or 0) - tempLoc.Z
+                        if (dx * dx + dy * dy + dz * dz) < 625 then
+                            return false, 'staged'
+                        end
+                    end
+                end
+                count = count + 1
+            end
+        end
+        if count == 0 then return false, 'empty' end
+        return true, count
+    end)
+    if not ok then return false, 'error' end
+    return ready, reason
+end
+
 local function getPlayer(ctx)
     local gs = getGS()
     if not valid(gs) or not valid(ctx) then return nil end
@@ -391,6 +520,7 @@ local function classifyPawn(pawn)
         elseif name:find('BP_ReceptionTable', 1, true) then kind = 'counter'
         elseif name:find('BP_FacetingTable', 1, true) then kind = 'facet'
         elseif name:find('BP_OreStorage', 1, true) then kind = 'storage'
+        elseif name:find('BP_OreCrusher', 1, true) then kind = 'crusher'
         end
     end
     lastPawnId, lastPawnKind = pid, kind
@@ -404,6 +534,7 @@ local function pawnMatches(pawn, keyword)
     if keyword == 'BP_ReceptionTable' then return kind == 'counter' end
     if keyword == 'BP_FacetingTable' then return kind == 'facet' end
     if keyword == 'BP_OreStorage' then return kind == 'storage' end
+    if keyword == 'BP_OreCrusher' then return kind == 'crusher' end
     return false
 end
 
@@ -567,13 +698,38 @@ local function ownedRecord(ore)
     if not valid(ore) then return end
     local k = id(ore)
     local r = purchases[k]
-    if r and valid(r.ore) and r.name == ore:GetFullName() then return r end
+    if r and valid(r.ore) and (rawequal(r.ore, ore) or r.name == ore:GetFullName()) then
+        if not r.merchant and not r.merchantChecked then
+            r.merchantChecked = true
+            local mName = oreMerchantName(ore)
+            if mName then
+                r.merchant = mName
+                recordDetection(ore, r, 'debounce')
+            end
+        end
+        return r
+    end
     local guid = oreGuid(ore)
     local entry = guid and savedDetections[guid]
     if entry then
         local record = {key = k, ore = ore, name = ore:GetFullName()}
         applySavedDetection(record, entry)
+        if not record.merchant then
+            record.merchantChecked = true
+            local mName = oreMerchantName(ore)
+            if mName then
+                record.merchant = mName
+                recordDetection(ore, record, 'debounce')
+            end
+        end
         purchases[k] = record
+        return record
+    end
+    local mName = oreMerchantName(ore)
+    if mName then
+        local record = {key = k, ore = ore, name = ore:GetFullName(), merchant = mName, merchantChecked = true}
+        purchases[k] = record
+        recordDetection(ore, record, 'debounce')
         return record
     end
 end
@@ -588,6 +744,23 @@ local function ensureOwnedRecord(ore)
     return record
 end
 
+local function recordPurchasedMerchant(ore, fallbackMerchant, deferSave)
+    if not valid(ore) then return false end
+    local mName = oreMerchantName(ore, fallbackMerchant)
+    if not mName then return false end
+    local k = id(ore)
+    local sRow = session and session.rows and session.rows[k]
+    if sRow and not sRow.merchant then sRow.merchant = mName end
+    local rec = ensureOwnedRecord(ore)
+    if rec and rec.merchant ~= mName then
+        rec.merchant = mName
+    end
+    if rec then
+        return recordDetection(ore, rec, deferSave)
+    end
+    return false
+end
+
 local function prunePurchases(now)
     if now < nextPrune or not next(purchases) then return end
     nextPrune = now + 10
@@ -598,13 +771,17 @@ end
 
 local function retire(r)
     local o = r.ore
-    if valid(o) and (o.InStorage or not o.AsGood) and (r.result or r.coat) then
-        local record = {key=r.key, ore=o, name=o:GetFullName(), result=r.result, relic=r.relic, corruption=r.corruption,
-            activation=r.activation, activationRatio=r.activationRatio, count=r.count, colors=r.colors,
-            detectCount=r.detectCount, stale=r.stale}
-        purchases[r.key] = record
-        if r.coat then guarded(function() record.surface = Surface.packCoat(r) end) end
-        nextSearch = 0
+    if valid(o) and (o.InStorage or not o.AsGood) then
+        local mName = r.merchant or oreMerchantName(o)
+        if r.result or r.coat or mName or r.loupedCount then
+            local record = {key=r.key, ore=o, name=o:GetFullName(), result=r.result, merchant=mName, relic=r.relic,
+                corruption=r.corruption, activation=r.activation, activationRatio=r.activationRatio, count=r.count,
+                colors=r.colors, detectCount=r.detectCount, stale=r.stale, loupedCount=r.loupedCount}
+            purchases[r.key] = record
+            if r.coat then guarded(function() record.surface = Surface.packCoat(r) end) end
+            if record.result or record.merchant then recordDetection(o, record, false) end
+            nextSearch = 0
+        end
     end
     Surface.remove(r)
 end
@@ -614,8 +791,9 @@ local function isOpenCard(card)
 end
 
 local function currentCard()
-    -- 仓库覆在工作台上时，两张卡片可能同时存在。
-    local storage = valid(wb) and wb.OreStorage
+    -- 仓库覆在工作台上或直接打开仓库时，优先读取仓库卡片。
+    local storage = valid(activePawn) and pawnMatches(activePawn, 'BP_OreStorage') and activePawn or nil
+    if not valid(storage) and valid(wb) then storage = wb.OreStorage end
     if not valid(storage) and valid(desk) then storage = desk.BP_OreStorage end
     local stored = valid(storage) and storage['WBP Storage Click Ore']
     if isOpenCard(stored) then return stored end
@@ -660,39 +838,52 @@ local function isStorageGem(ore)
 end
 
 local function cardRow(card)
-    if not card then return end
+    if not card then return nil, false end
     local ore = card['Voxel World Ctl']
-    if not valid(ore) then return end
+    if not valid(ore) then return nil, false end
     if ore.InStorage then
-        if isStorageGem(ore) then return nil end
-        return ownedRecord(ore)
+        local rec = ownedRecord(ore)
+        if isStorageGem(ore) then
+            if rec and rec.merchant then
+                return {key = rec.key, ore = ore, merchant = rec.merchant}, true
+            end
+            return nil, false
+        end
+        return rec, true
     end
     local current = session and session.rows[id(ore)]
-    if current then return current end
+    if current then return current, false end
     if activeMode == 'workbench' and id(activeStation.CurrentVoxelWorldCtl) == id(ore) then
-        return ownedRecord(ore)
+        return ownedRecord(ore), true
     end
+    return nil, false
 end
 
 local function updateCard()
-    if not valid(activePlayer) or not ((session and (session.scanned or session.lit)) or next(purchases) or next(savedDetections)) then
+    local cardPlayer = valid(activePlayer) and activePlayer or getCurrentPlayer()
+    local inStorage = valid(activePawn) and pawnMatches(activePawn, 'BP_OreStorage')
+    if not valid(cardPlayer) or not ((session and (session.scanned or session.lit)) or next(purchases) or next(savedDetections) or inStorage) then
         if selected then Panel.clearCardReadout(); selected = nil end
         return
     end
     local card = currentCard()
     cachedCard = card
-    local r = cardRow(card)
+    local r, showMerchant = cardRow(card)
     if r then refreshStale(r) end
-    local colors = r and valid(r.ore) and not r.ore.InStorage and r.colors or nil
-    local box = r and (r.result or colors) and card.VerticalBox_Details
+    local hideAutoColors = (activeMode == 'counter' and session and session.autoRevealPending and not showMerchant)
+        or (activeMode == 'workbench' and benchJob and benchJob.autoRevealPending and r and r.key == benchJob.key)
+    local colors = (not hideAutoColors) and r and valid(r.ore) and not r.ore.InStorage and r.colors or nil
+    local merchantLabel = (showMerchant and r and type(r.merchant) == 'string' and r.merchant ~= '') and r.merchant or nil
+    local box = r and (r.result or colors or merchantLabel) and card.VerticalBox_Details
     if not valid(box) then
         if selected then Panel.clearCardReadout(); selected = nil end
         return
     end
-    Panel.updateCardReadout(card, activePlayer, box, r, colors)
+    Panel.updateCardReadout(card, cardPlayer, box, r, colors, merchantLabel)
     if selected ~= r then
         selected = r
-        local label = r.result or ('照色：' .. table.concat(colors,'、'))
+        local label = r.result or (merchantLabel and ('来源：' .. merchantLabel)) or ('照色：' .. table.concat(colors,'、'))
+        if r.result and merchantLabel then label = label .. ' · 来源：' .. merchantLabel end
         log((r.slot and ('信息卡 #%02d'):format(r.slot) or '已购矿石信息卡') .. ' · ' .. label)
     end
 end
@@ -776,12 +967,13 @@ local function counter()
     end
     for k, ore in pairs(current) do
         if not session.rows[k] then
-            local row = {key = k, ore = ore, slot = slots[k], worldId = id(ore.CurrentVoxelWorld)}
+            local row = {key = k, ore = ore, slot = slots[k], worldId = id(ore.CurrentVoxelWorld),
+                merchant = oreMerchantName(ore, who)}
             local guid = oreGuid(ore)
             local entry = guid and savedDetections[guid]
             if entry then
                 applySavedDetection(row, entry)
-                session.scanned = true
+                if row.result then session.scanned = true end
             end
             session.rows[k] = row
         end
@@ -875,12 +1067,13 @@ local function scanOre(o, r, minerals, detector)
     return r.result
 end
 
-local function inspect()
+local function inspect(fromAuto)
     local s = counter()
     if not s then return end
-    refreshTools(true)
+    s.autoRevealPending, s.pendingAutoInspect = nil, nil
+    if not fromAuto then refreshTools(true) end
     if not canInspect() then
-        setBanner(s, '未拥有检测工具', 3, 'detect')
+        if not fromAuto then setBanner(s, '未拥有检测工具', 3, 'detect') end
         return
     end
     local minerals = tools.activation and asset(TABLE)
@@ -888,7 +1081,9 @@ local function inspect()
     local count, relicHits, corruptHits, activeHits, errHits = 0, 0, 0, 0, 0
     local savedAny = false
     for _, r in pairs(s.rows) do
-        scanOre(r.ore, r, minerals, detector)
+        if not (fromAuto and r.result) then
+            scanOre(r.ore, r, minerals, detector)
+        end
         if recordDetection(r.ore, r, true) then savedAny = true end
         count = count + 1
         if tools.relic then
@@ -924,7 +1119,7 @@ local function workbenchOre()
     return ore, ore.CurrentVoxelWorld
 end
 
-local wantLoupe, loupe
+local loupe
 
 local function loupeMessage(text)
     if activeMode == 'workbench' then
@@ -973,8 +1168,59 @@ local function attachManualHook()
     manualHook = true
 end
 
-local function toggleLoupe(mode)
+local function startLoupe(mode, auto)
     local current, station, player = detectStation()
+    if activeMode ~= mode or current ~= mode or id(station) ~= id(activeStation) then return false end
+    if loupe then return false end
+    local rows = {}
+    if mode == 'counter' then
+        local s = counter()
+        if not s then return false end
+        for _, r in pairs(s.rows) do
+            local curCount = auto and voxelCount(r.ore) or nil
+            if not (auto and r.loupedCount and curCount and r.loupedCount == curCount) then
+                rows[#rows + 1] = r
+            end
+        end
+        if #rows == 0 then return false end
+        table.sort(rows, function(a, b) return a.slot < b.slot end)
+    else
+        local ore = workbenchOre()
+        if not ore then
+            if not auto then loupeMessage('工作台未放置矿石') end
+            return false
+        end
+        if auto then
+            local rec = ownedRecord(ore)
+            local curCount = voxelCount(ore)
+            if rec and rec.loupedCount and curCount and rec.loupedCount == curCount then
+                return false
+            end
+        end
+        rows[1] = { ore = ore, key = id(ore) }
+    end
+    local lens = FindFirstOf('BP_Monocle_C')
+    local blocked = loupeBlocked(lens, player)
+    if blocked then
+        if not auto then loupeMessage(blocked) end
+        return false
+    end
+    local minerals = asset(TABLE)
+    if mode == 'counter' and not manualHook then guarded(attachManualHook) end
+    local jobs = {}
+    for i, r in ipairs(rows) do
+        local ok, job = pcall(Loupe.start, r.ore, minerals, lens)
+        if not ok then log(job); job = { failed = true, identified = 0 } end
+        job.key = r.key
+        jobs[i] = job
+    end
+    loupe = { mode = mode, station = id(station), lens = lens, counter = session, jobs = jobs, stages = {},
+        total = #jobs, index = 1, identified = 0, failed = 0, skipped = 0, auto = auto and true or false }
+    return true
+end
+
+local function toggleLoupe(mode)
+    local current, station = detectStation()
     if activeMode ~= mode or current ~= mode or id(station) ~= id(activeStation) then return end
     if loupe then
         local found = loupe.identified
@@ -982,31 +1228,7 @@ local function toggleLoupe(mode)
         loupeMessage(('已取消，已鉴定 %d 颗'):format(found))
         return
     end
-    local rows = {}
-    if mode == 'counter' then
-        local s = counter()
-        if not s then return end
-        for _,r in pairs(s.rows) do rows[#rows+1] = r end
-        table.sort(rows, function(a,b) return a.slot < b.slot end)
-    else
-        local ore = workbenchOre()
-        if not ore then loupeMessage('工作台未放置矿石'); return end
-        rows[1] = {ore=ore,key=id(ore)}
-    end
-    local lens = FindFirstOf('BP_Monocle_C')
-    local blocked = loupeBlocked(lens,player)
-    if blocked then loupeMessage(blocked); return end
-    local minerals = asset(TABLE)
-    if mode == 'counter' and not manualHook then guarded(attachManualHook) end
-    local jobs = {}
-    for i,r in ipairs(rows) do
-        local ok, job = pcall(Loupe.start, r.ore, minerals, lens)
-        if not ok then log(job); job = {failed=true,identified=0} end
-        job.key = r.key
-        jobs[i] = job
-    end
-    loupe = {mode=mode, station=id(station), lens=lens, counter=session, jobs=jobs, stages={},
-        total=#jobs, index=1, identified=0, failed=0, skipped=0}
+    startLoupe(mode, false)
 end
 
 local function loupeProgress()
@@ -1020,7 +1242,11 @@ local function advanceLoupe()
     local blocked = loupeBlocked(run.lens,player)
     if blocked then
         loupe = nil
-        loupeMessage(('自动鉴定已停止，已鉴定 %d 颗'):format(run.identified))
+        if not run.auto or run.identified > 0 then
+            loupeMessage(('自动鉴定已停止，已鉴定 %d 颗'):format(run.identified))
+        else
+            log('自动放大镜已暂停：' .. tostring(blocked))
+        end
         guarded(refreshUI)
         return
     end
@@ -1057,12 +1283,17 @@ local function advanceLoupe()
                 local stage = Loupe.outcome(job)
                 run.stages[stage] = (run.stages[stage] or 0)+1
             end
+            local completedCleanly = job.done and not job.skipped and not job.failed
             local row = current and session.rows[job.key]
             if row then
-                row.lastCheck = job.done and not job.skipped and {
+                row.lastCheck = completedCleanly and {
                     world=job.worldId, data=job.dataId, total=job.total, groups=job.groups,
                     identified=job.identified, sampled=job.grid~=nil,
                 } or nil
+                if completedCleanly and job.total then row.loupedCount = job.total end
+            elseif mode == 'workbench' and completedCleanly and job.total and valid(job.ore) then
+                local rec = ownedRecord(job.ore) or ensureOwnedRecord(job.ore)
+                if rec then rec.loupedCount = job.total end
             end
             run.jobs[i] = nil
             run.index = i+1
@@ -1089,19 +1320,30 @@ local function advanceLoupe()
     end
     if run.skipped > 0 then text = text .. (' · 跳过 %d 块'):format(run.skipped) end
     if run.failed > 0 then text = text .. (' · %d 块出错，详见 UE4SS.log'):format(run.failed) end
-    loupeMessage(text)
+    local now = os.clock()
+    local hasDetectBanner = (mode == 'counter' and session and session.detectStatus and (not session.detectUntil or session.detectUntil > now))
+        or (mode == 'workbench' and benchDetectStatus and (not benchDetectUntil or benchDetectUntil > now))
+    if run.auto and run.identified == 0 and run.failed == 0 and hasDetectBanner then
+        log(text)
+    else
+        loupeMessage(text)
+    end
     guarded(refreshUI)
 end
 
-local function inspectWorkbench()
+local function inspectWorkbench(fromAuto)
+    if benchJob then
+        benchJob.autoRevealPending = nil
+        benchJob.pendingAutoInspect = nil
+    end
     local ore = workbenchOre()
     if not ore then
-        setBenchBanner('工作台未放置矿石', 3, 'detect')
+        if not fromAuto then setBenchBanner('工作台未放置矿石', 3, 'detect') end
         return
     end
-    refreshTools(true)
+    if not fromAuto then refreshTools(true) end
     if not canInspect() then
-        setBenchBanner('未拥有检测工具', 3, 'detect')
+        if not fromAuto then setBenchBanner('未拥有检测工具', 3, 'detect') end
         return
     end
     local minerals = tools.activation and asset(TABLE)
@@ -1113,6 +1355,46 @@ local function inspectWorkbench()
     nextSearch = 0
     setBenchBanner('检测：' .. res, 8, 'detect')
     guarded(updateCard)
+end
+
+local function startBenchLight(auto, pendingInspect)
+    if benchJob then return false end
+    local ore, world = workbenchOre()
+    if not ore then
+        if not auto then setBenchBanner('工作台未放置矿石', 3, 'light') end
+        return false
+    end
+    local record = ensureOwnedRecord(ore)
+    if record.surface then return false end
+    if not auto then refreshTools(true) end
+    if not tools.light then
+        if not auto then setBenchBanner('未拥有手电', 3, 'light') end
+        return false
+    end
+    if not auto and not benchCoatVisible then
+        benchCoatVisible = true
+        saveSettings()
+    end
+    if not benchLightApi or not valid(benchLightApi.material) then
+        local ok, api = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
+        if not ok then
+            log(api)
+            setBenchBanner('手电初始化失败，详见 UE4SS.log', 5, 'light')
+            return false
+        end
+        benchLightApi = api
+    end
+    benchJob = {
+        key = id(ore),
+        ore = ore,
+        worldId = id(world),
+        onWorkbench = true,
+        record = record,
+        autoRevealPending = auto and true or nil,
+        pendingAutoInspect = (auto and pendingInspect) and true or nil,
+    }
+    setBenchBanner('工作台照色中...', nil, 'light')
+    return true
 end
 
 local function toggleBenchLight()
@@ -1134,32 +1416,7 @@ local function toggleBenchLight()
         setBenchBanner(benchCoatVisible and '表面照色已显示' or '表面照色已隐藏', 2, 'light')
         return
     end
-    refreshTools(true)
-    if not tools.light then
-        setBenchBanner('未拥有手电', 3, 'light')
-        return
-    end
-    if not benchCoatVisible then
-        benchCoatVisible = true
-        saveSettings()
-    end
-    if not benchLightApi or not valid(benchLightApi.material) then
-        local ok, api = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
-        if not ok then
-            log(api)
-            setBenchBanner('手电初始化失败，详见 UE4SS.log', 5, 'light')
-            return
-        end
-        benchLightApi = api
-    end
-    benchJob = {
-        key = id(ore),
-        ore = ore,
-        worldId = id(world),
-        onWorkbench = true,
-        record = record,
-    }
-    setBenchBanner('工作台照色中...', nil, 'light')
+    startBenchLight(false, false)
 end
 
 local function advanceBench()
@@ -1175,6 +1432,7 @@ local function advanceBench()
     if ok and not finished then return end
     local job = benchJob
     benchJob = nil
+    local pendingInspect = job.pendingAutoInspect
     if not ok then
         log(finished)
         guarded(Surface.remove, job)
@@ -1189,23 +1447,57 @@ local function advanceBench()
             benchRow = nil
             Surface.remove(old)
         end
-        benchRow = {
-            record = record,
-            coat = job.coat,
-            mesh = job.mesh,
-            meshWorld = job.meshWorld,
-        }
-        job.mesh, job.coat = nil, nil
+        if benchCoatVisible then
+            benchRow = {
+                record = record,
+                coat = job.coat,
+                mesh = job.mesh,
+                meshWorld = job.meshWorld,
+            }
+            job.mesh, job.coat = nil, nil
+        else
+            guarded(Surface.remove, job)
+        end
         benchNextTags = nil
         nextSearch = 0
-        guarded(updateCard)
         local colorNote = record.colors and ('：' .. table.concat(record.colors, '、')) or ''
         setBenchBanner('照色完成' .. colorNote, 5, 'light')
     else
         guarded(Surface.remove, job)
         setBenchBanner('照色完成：表面无读数', 4, 'light')
     end
+    benchNextTags = nil
+    if pendingInspect then
+        guarded(inspectWorkbench, true)
+    else
+        guarded(updateCard)
+    end
     if refreshUI then guarded(refreshUI) end
+end
+
+local function startCounterLight(s, auto, pendingInspect)
+    if not s or s.lit then return false end
+    if not tools.light then
+        if not auto then setBanner(s, '未拥有手电', 3, 'light') end
+        return false
+    end
+    local ok, light = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
+    if not ok then
+        log(light)
+        setBanner(s, '手电初始化失败，详见 UE4SS.log', 5, 'light')
+        return false
+    end
+    if not auto and not counterCoatVisible then
+        counterCoatVisible = true
+        saveSettings()
+    end
+    s.light, s.lit, s.hidden = light, true, (auto and not counterCoatVisible) and true or false
+    s.autoRevealPending = auto and true or nil
+    s.pendingAutoInspect = (auto and pendingInspect) and true or nil
+    s.total, s.done, s.colored, s.failed = 0, 0, 0, 0
+    for _, r in pairs(s.rows) do r.waiting = true; s.total = s.total + 1 end
+    setBanner(s, ('表面照色 %d/%d'):format(0, s.total), nil, 'light')
+    return true
 end
 
 local function toggleLight()
@@ -1213,6 +1505,7 @@ local function toggleLight()
         if session.light then
             session.lit = false
             session.light, session.nextTags = nil, nil
+            session.autoRevealPending, session.pendingAutoInspect = nil, nil
             for _, r in pairs(session.rows) do guarded(Surface.remove,r) end
             if not session.scanned then
                 Panel.clearOreTags()
@@ -1235,20 +1528,45 @@ local function toggleLight()
     end
     local s = counter()
     if not s then return end
-    local ok, light = pcall(function() return Surface.prepare(asset, asset(TABLE)) end)
-    if not ok then
-        log(light)
-        setBanner(s, '手电初始化失败，详见 UE4SS.log', 5, 'light')
-        return
+    startCounterLight(s, false, false)
+end
+
+local function runAutoCounter()
+    local s = counter()
+    if not s then return end
+    refreshTools(true)
+    local needInspect = false
+    if canInspect() then
+        for _, r in pairs(s.rows) do
+            if not r.result then needInspect = true; break end
+        end
     end
-    if not counterCoatVisible then
-        counterCoatVisible = true
-        saveSettings()
+    local needLight = tools.light and not s.lit
+    if needLight then
+        if not startCounterLight(s, true, needInspect) and needInspect then
+            inspect(true)
+        end
+    elseif needInspect then
+        inspect(true)
     end
-    s.light, s.lit, s.hidden = light, true, false
-    s.total, s.done, s.colored, s.failed = 0, 0, 0, 0
-    for _, r in pairs(s.rows) do r.waiting = true; s.total = s.total + 1 end
-    setBanner(s, ('表面照色 %d/%d'):format(0, s.total), nil, 'light')
+    guarded(startLoupe, 'counter', true)
+end
+
+local function runAutoWorkbench()
+    local ore = workbenchOre()
+    if not ore then return end
+    refreshTools(true)
+    local record = ownedRecord(ore)
+    local needInspect = canInspect() and not (record and record.result)
+    local needLight = tools.light and not benchJob and not (record and record.surface)
+    if needLight then
+        if not startBenchLight(true, needInspect) and needInspect then
+            inspectWorkbench(true)
+        end
+    elseif needInspect then
+        inspectWorkbench(true)
+    end
+    guarded(startLoupe, 'workbench', true)
 end
 
 local function advance()
@@ -1267,7 +1585,7 @@ local function advance()
             elseif painted and painted > 0 then
                 r.count = voxelCount(r.ore)
                 s.colored = s.colored + 1
-                if r.colors then
+                if r.colors and not s.autoRevealPending then
                     s.nextTags = nil
                     nextSearch = 0
                     guarded(updateCard)
@@ -1280,9 +1598,18 @@ local function advance()
         end
     end
     s.light = nil
+    local pendingInspect = s.pendingAutoInspect
+    s.autoRevealPending, s.pendingAutoInspect = nil, nil
     if s.colored == 0 then s.lit = false end
     local msg = ('照色完成：%d 有色 · %d 无读数 · %d 出错'):format(s.colored, s.done - s.colored - s.failed, s.failed)
     setBanner(s, msg, 4, 'light')
+    s.nextTags = nil
+    nextSearch = 0
+    if pendingInspect then
+        guarded(inspect, true)
+    else
+        guarded(updateCard)
+    end
     if refreshUI then guarded(refreshUI) end
 end
 
@@ -1296,7 +1623,7 @@ local function updateFloatingTags()
         return
     end
     if activeMode == 'workbench' then
-        if not showBenchTags then
+        if not showBenchTags or (benchJob and benchJob.autoRevealPending) then
             Panel.hideOreTags()
             benchNextTags = nil
             return
@@ -1333,7 +1660,7 @@ local function updateFloatingTags()
         return
     end
     local s = session
-    if activeMode ~= 'counter' or not showCounterTags or not s or not (s.scanned or s.lit) then
+    if activeMode ~= 'counter' or not showCounterTags or not s or not (s.scanned or s.lit) or s.autoRevealPending then
         Panel.hideOreTags()
         if s then s.nextTags = nil end
         return
@@ -1382,6 +1709,9 @@ local function buildCounterViewModel()
     if session and session.lightStatus and (not session.lightUntil or session.lightUntil > now) then
         parts[#parts + 1] = session.lightStatus
     end
+    if loupe then
+        parts[#parts + 1] = loupeProgress()
+    end
     local statusStr = #parts > 0 and table.concat(parts, '  |  ') or nil
     local statusTone = statusStr and 'status' or nil
     if not statusStr and tempStatus and tempStatusUntil > now then
@@ -1404,22 +1734,22 @@ local function buildCounterViewModel()
         autoInspect = autoInspectCounter,
         showTags = showCounterTags,
         pinInfo = showCounterTags,
-        statusText = loupe and loupeProgress() or statusStr,
-        statusTone = loupe and 'status' or statusTone,
+        statusText = statusStr,
+        statusTone = statusTone,
     }
 end
 
 -- 按钮回调只置位，统一在 GameEngine::Tick 中执行，避免在 Slate 蓝图事件栈内触发重操作
 local counterHandlers = {
     onMove = function(pos) counterPosition = pos; saveSettings() end,
-    onLoupe = function() wantLoupe = 'counter' end,
-    onInspect = function() wantInspect = true end,
-    onToggleLight = function() wantToggleLight = true end,
+    onLoupe = function() want.loupe = 'counter' end,
+    onInspect = function() want.inspect = true end,
+    onToggleLight = function() want.toggleLight = true end,
     onToggleAutoInspect = function(isOn)
         autoInspectCounter = isOn and true or false
         saveSettings()
         if autoInspectCounter then
-            autoCounterWho, autoCounterKeys = nil, {}
+            auto.counterWho, auto.counterKeys = nil, {}
         end
         log('柜台自动检测：' .. (autoInspectCounter and '开启' or '关闭'))
         if refreshUI then guarded(refreshUI) end
@@ -1451,10 +1781,9 @@ local function buildWorkbenchViewModel(ore, coatOn)
         end
     end
     local canLight = tools.light or benchJob ~= nil or coatOn ~= nil
+    if loupe then parts[#parts + 1] = loupeProgress() end
     local statusText, statusTone
-    if loupe then
-        statusText, statusTone = loupeProgress(), 'status'
-    elseif #parts > 0 then
+    if #parts > 0 then
         statusText, statusTone = table.concat(parts, '  |  '), 'status'
     else
         local hint = toolHint(canLight)
@@ -1496,13 +1825,13 @@ end
 
 local workbenchHandlers = {
     onMove = function(pos) benchPosition = pos; saveSettings() end,
-    onLoupe = function() wantLoupe = 'workbench' end,
-    onInspect = function() wantBenchInspect = true end,
-    onToggleLight = function() wantBenchLight = true end,
+    onLoupe = function() want.loupe = 'workbench' end,
+    onInspect = function() want.benchInspect = true end,
+    onToggleLight = function() want.benchLight = true end,
     onToggleAutoInspect = function(isOn)
         autoInspectBench = isOn and true or false
         saveSettings()
-        if autoInspectBench then autoBenchKey = nil end
+        if autoInspectBench then auto.benchKey = nil end
         log('工作台自动检测：' .. (autoInspectBench and '开启' or '关闭'))
         if refreshUI then guarded(refreshUI) end
     end,
@@ -1527,7 +1856,7 @@ local workbenchHandlers = {
         bindTools()
     end,
     onSawAction = function(cmd)
-        wantSawAction = cmd
+        want.sawAction = cmd
     end,
 }
 local shopHandlers = {
@@ -1574,6 +1903,102 @@ local outfitHandlers = {
     end,
 }
 
+local crusherHandlers = {
+    onToggleAutoSleep = function(isOn)
+        Crusher.setAutoSleep(isOn)
+        saveSettings()
+        log('破碎机睡前自动启动：' .. (Crusher.getAutoSleep() and '开启' or '关闭'))
+        if refreshUI then guarded(refreshUI) end
+    end,
+    onToggleKeepPulverize = function(isOn)
+        Crusher.setKeepPulverize(isOn)
+        saveSettings()
+        log('破碎机彻底粉碎记忆：' .. (Crusher.getKeepPulverize() and '开启' or '关闭'))
+        if refreshUI then guarded(refreshUI) end
+    end,
+    onMove = function(pos)
+        Crusher.setPosition(pos)
+        saveSettings()
+    end,
+}
+
+local merchantHooks = {
+    addOreFn = '/Game/AGCMC/OreAndGem/OreStorage/BP_OreStorage.BP_OreStorage_C:AddOre',
+    buyCounterFn = '/Game/AGCMC/WorkPawns/ReceptionTable/BP_ReceptionTable.BP_ReceptionTable_C:PurchaseOre',
+    buyBazaarFn = '/Game/AGCMC/Merchant/BP_BuyOreWorkPawn.BP_BuyOreWorkPawn_C:Purchase',
+    addOre = false, buyCounter = false, buyBazaar = false, nextTry = 0,
+    pendingOreId = nil, pendingMerchant = nil,
+}
+
+local function tryAttachMerchantHooks(now)
+    local mh = merchantHooks
+    if mh.addOre and mh.buyCounter and mh.buyBazaar then return true end
+    if now < mh.nextTry then return false end
+    mh.nextTry = now + 1.0
+    if type(StaticFindObject) ~= 'function' or type(RegisterHook) ~= 'function' then return false end
+    local function stashPendingBuy(ore, fallbackMerchant)
+        if not valid(ore) then return end
+        local mName = oreMerchantName(ore, fallbackMerchant)
+        if mName then
+            mh.pendingOreId = id(ore)
+            mh.pendingMerchant = mName
+        end
+    end
+    local function onStorageAddOre(ore)
+        if not valid(ore) then return end
+        local oreId = id(ore)
+        local mName = oreMerchantName(ore)
+        if not mName and oreId and oreId == mh.pendingOreId then
+            mName = mh.pendingMerchant
+        end
+        if not mName and activeMode == 'counter' and valid(activeStation) then
+            local okM, who = pcall(merchant, activeStation)
+            if okM and valid(who) then mName = merchantDisplayName(who) end
+        end
+        if oreId and oreId == mh.pendingOreId then
+            mh.pendingOreId, mh.pendingMerchant = nil, nil
+        end
+        if mName then
+            local rec = ensureOwnedRecord(ore)
+            if rec then
+                rec.merchant = mName
+                rec.merchantChecked = true
+                recordDetection(ore, rec, false)
+            end
+        end
+    end
+    if not mh.addOre and valid(StaticFindObject(mh.addOreFn)) then
+        local ok = pcall(RegisterHook, mh.addOreFn, function(_, oreP)
+            local ore = oreP and oreP:get()
+            guarded(onStorageAddOre, ore)
+        end)
+        if ok then mh.addOre = true end
+    end
+    if not mh.buyCounter and valid(StaticFindObject(mh.buyCounterFn)) then
+        local ok = pcall(RegisterHook, mh.buyCounterFn, function(selfP)
+            local d = selfP and selfP:get()
+            if valid(d) then
+                guarded(function()
+                    stashPendingBuy(d.CurrentClickedOre, merchant(d))
+                end)
+            end
+        end)
+        if ok then mh.buyCounter = true end
+    end
+    if not mh.buyBazaar and valid(StaticFindObject(mh.buyBazaarFn)) then
+        local ok = pcall(RegisterHook, mh.buyBazaarFn, function(selfP)
+            local p = selfP and selfP:get()
+            if valid(p) then
+                guarded(function()
+                    stashPendingBuy(p.CurrentClickedOre, p.OreMerchant)
+                end)
+            end
+        end)
+        if ok then mh.buyBazaar = true end
+    end
+    return mh.addOre and mh.buyCounter and mh.buyBazaar
+end
+
 refreshUI = function()
     local mode, station, player, detectedPawn = detectStation()
     local changed = mode ~= activeMode or id(player) ~= id(activePlayer) or id(station) ~= id(activeStation)
@@ -1581,18 +2006,21 @@ refreshUI = function()
 
     local nowOutfit = os.clock()
     local outfitPlayer = valid(player) and player or getCurrentPlayer(nowOutfit)
+    local curPawn = (valid(player) and id(outfitPlayer) == id(player)) and detectedPawn or nil
+    if not valid(curPawn) and valid(outfitPlayer) then
+        pcall(function()
+            if outfitPlayer.K2_GetPawn then curPawn = outfitPlayer:K2_GetPawn() end
+        end)
+    end
+    activePawn = curPawn
+
     if valid(outfitPlayer) then
         guarded(function()
             if not Outfit.getEnabled() then
                 Outfit.observe(nil, outfitPlayer)
                 return
             end
-            local pawn = (valid(player) and id(outfitPlayer) == id(player)) and detectedPawn or nil
-            if not valid(pawn) then
-                pcall(function()
-                    if outfitPlayer.K2_GetPawn then pawn = outfitPlayer:K2_GetPawn() end
-                end)
-            end
+            local pawn = curPawn
             local facet = (mode == nil) and pawnMatches(pawn, 'BP_FacetingTable') or false
             local oreStorage = (mode == nil) and pawnMatches(pawn, 'BP_OreStorage') or false
             local sell = false
@@ -1616,6 +2044,23 @@ refreshUI = function()
                 buy = buy and true or false,
             }, outfitPlayer)
         end)
+        local inCrusher = (mode == nil) and pawnMatches(curPawn, 'BP_OreCrusher')
+        if inCrusher then
+            guarded(Crusher.observe, curPawn)
+            if Crusher.isPageVisible(curPawn) then
+                if not crusherPageOpen then
+                    crusherPageOpen = true
+                    log('破碎机辅助面板已打开')
+                end
+                guarded(Panel.updateCrusher, curPawn, outfitPlayer, Crusher.getViewModel(), crusherHandlers)
+            else
+                crusherPageOpen = false
+                Panel.hideCrusher()
+            end
+        elseif crusherPageOpen or Panel.hasCrusher() then
+            crusherPageOpen = false
+            Panel.hideCrusher()
+        end
         local page = Outfit.getAdornmentPage(outfitPlayer)
         if valid(page) then
             if not outfitPageOpen then
@@ -1642,8 +2087,10 @@ refreshUI = function()
         end
     else
         outfitPageOpen = false
+        crusherPageOpen = false
         nextPresetRead = 0
         Panel.hideAdornmentOutfit()
+        Panel.hideCrusher()
     end
     if changed then
         guarded(Precision.bind, station, player, mode=='workbench' and precisionEnabled, mode=='workbench' and drillEnabled, mode=='workbench' and precisionChainEnabled)
@@ -1660,14 +2107,17 @@ refreshUI = function()
             Panel.updateShop(nil)
             Panel.hideCounter()
             shopActive = false
+            auto.wantCounter = false
+            auto.wasPlacing, auto.settleUntil = false, 0
         end
         if mode ~= 'workbench' then
             Panel.hideWorkbench()
             leaveBench()
             Polish.resetCache()
             lastBenchOre, benchDetectStatus, benchLightStatus, benchNextTags = nil, nil, nil, nil
-            autoBenchKey = nil
-            wantSawAction = nil
+            auto.benchKey = nil
+            auto.wantBench = false
+            want.sawAction = nil
         end
         if mode ~= 'counter' and mode ~= 'workbench' then
             Panel.hideOreTags()
@@ -1696,35 +2146,21 @@ refreshUI = function()
         shopActive = false
         local curMerchant = station.GuestOnTable and merchant(station) or nil
         local curWho = id(curMerchant)
-        if curWho ~= autoCounterWho then
-            autoCounterWho, autoCounterKeys = curWho, {}
+        if curWho ~= auto.counterWho then
+            auto.counterWho, auto.counterKeys = curWho, {}
+            auto.wasPlacing, auto.settleUntil = false, 0
         end
-        if curWho ~= hydratedCounterWho then
-            hydratedCounterWho = nil
+        if curWho ~= auto.hydratedWho then
+            auto.hydratedWho = nil
         end
-        if not session and curWho and not station.ShowingOres and not station.InShowingGuest
-            and hydratedCounterWho ~= curWho and next(savedDetections) and hasCounterOres(station) then
-            hydratedCounterWho = curWho
-            local current, slots = readCounter(station, curMerchant)
-            local anySaved = false
-            for _, ore in pairs(current) do
-                local guid = oreGuid(ore)
-                if guid and savedDetections[guid] then anySaved = true; break end
-            end
-            if anySaved then
-                session = {desk = station, who = curWho, rows = {}, lit = false, scanned = true}
-                for k, ore in pairs(current) do
-                    local row = {key = k, ore = ore, slot = slots[k], worldId = id(ore.CurrentVoxelWorld)}
-                    local guid = oreGuid(ore)
-                    local entry = guid and savedDetections[guid]
-                    if entry then applySavedDetection(row, entry) end
-                    session.rows[k] = row
-                end
-            end
+        local nowCounter = os.clock()
+        if station.ShowingOres then
+            auto.wasPlacing, auto.settleUntil = true, 0
         end
-        if autoInspectCounter and curWho and not station.ShowingOres and not station.InShowingGuest
-            and canInspect() and not wantInspect then
-            local okScan, needAuto = pcall(function()
+        local needHydrate = not session and curWho and auto.hydratedWho ~= curWho and next(savedDetections) ~= nil
+        local hasUnprocessedAuto = false
+        if autoInspectCounter and curWho and not auto.wantCounter and not station.ShowingOres and not station.InShowingGuest then
+            local okU, foundU = pcall(function()
                 local entry = station.VoxelWorldCtlsArrayss and station.VoxelWorldCtlsArrayss:Find(curMerchant)
                 if not entry then return false end
                 local groups = entry:get()[GROUPS]
@@ -1732,30 +2168,71 @@ refreshUI = function()
                 local ores = groups[1][ORES]
                 if not ores then return false end
                 local inspected = id(station.InspectedOre)
-                local foundNew = false
                 for i = 1, #ores do
                     local o = ores[i]
                     if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
                         and (not o.AsWorkbenchTarget or id(o) == inspected) then
-                        local k = id(o)
-                        if not autoCounterKeys[k] and not (session and session.rows[k] and session.rows[k].result) then
-                            foundNew = true
-                            break
-                        end
+                        if not auto.counterKeys[id(o)] then return true end
                     end
                 end
-                if foundNew then
-                    for i = 1, #ores do
-                        local o = ores[i]
-                        if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
-                            and (not o.AsWorkbenchTarget or id(o) == inspected) then
-                            autoCounterKeys[id(o)] = true
-                        end
-                    end
-                end
-                return foundNew
+                return false
             end)
-            if okScan and needAuto then wantInspect = true end
+            hasUnprocessedAuto = okU and foundU == true
+        end
+        if curWho and not station.ShowingOres and not station.InShowingGuest and (needHydrate or hasUnprocessedAuto) then
+            local oresReady, readyInfo = counterOresReady(station, curMerchant)
+            if not oresReady then
+                if readyInfo == 'placing' then
+                    auto.wasPlacing, auto.settleUntil = true, 0
+                end
+            else
+                if auto.wasPlacing then
+                    auto.wasPlacing = false
+                    auto.settleUntil = nowCounter + auto.settleDelay
+                end
+                if nowCounter >= auto.settleUntil then
+                    if needHydrate then
+                        auto.hydratedWho = curWho
+                        local current, slots = readCounter(station, curMerchant)
+                        local anySaved = false
+                        for _, ore in pairs(current) do
+                            local guid = oreGuid(ore)
+                            local entry = guid and savedDetections[guid]
+                            if entry and entry.result then anySaved = true; break end
+                        end
+                        if anySaved then
+                            session = {desk = station, who = curWho, rows = {}, lit = false, scanned = true}
+                            for k, ore in pairs(current) do
+                                local row = {key = k, ore = ore, slot = slots[k], worldId = id(ore.CurrentVoxelWorld),
+                                    merchant = oreMerchantName(ore, curMerchant)}
+                                local guid = oreGuid(ore)
+                                local entry = guid and savedDetections[guid]
+                                if entry then applySavedDetection(row, entry) end
+                                session.rows[k] = row
+                            end
+                        end
+                    end
+                    if hasUnprocessedAuto then
+                        local okMark = pcall(function()
+                            local entry = station.VoxelWorldCtlsArrayss and station.VoxelWorldCtlsArrayss:Find(curMerchant)
+                            if not entry then return end
+                            local groups = entry:get()[GROUPS]
+                            if not groups or #groups == 0 then return end
+                            local ores = groups[1][ORES]
+                            if not ores then return end
+                            local inspected = id(station.InspectedOre)
+                            for i = 1, #ores do
+                                local o = ores[i]
+                                if valid(o) and o.AsGood and not o.InStorage and valid(o.CurrentVoxelWorld)
+                                    and (not o.AsWorkbenchTarget or id(o) == inspected) then
+                                    auto.counterKeys[id(o)] = true
+                                end
+                            end
+                        end)
+                        if okMark then auto.wantCounter = true end
+                    end
+                end
+            end
         end
         Panel.updateCounter(station, player, buildCounterViewModel(), counterHandlers)
     elseif mode == 'workbench' and valid(station) and valid(player) then
@@ -1766,7 +2243,7 @@ refreshUI = function()
             lastBenchOre, lastBenchCount, benchBusyUntil = oreKey, nil, 0
             Polish.resetCache()
             benchDetectStatus, benchLightStatus, benchNextTags = nil, nil, nil
-            autoBenchKey = nil
+            auto.benchKey = nil
         end
         if oreKey then
             local count = voxelCount(ore)
@@ -1777,11 +2254,9 @@ refreshUI = function()
         end
         local record = oreKey and ownedRecord(ore)
         if autoInspectBench and oreKey and valid(ore.CurrentVoxelWorld) and not ore.Calculating
-            and canInspect() and not wantBenchInspect and autoBenchKey ~= oreKey then
-            autoBenchKey = oreKey
-            if not (record and record.result) then
-                wantBenchInspect = true
-            end
+            and not auto.wantBench and auto.benchKey ~= oreKey then
+            auto.benchKey = oreKey
+            auto.wantBench = true
         end
         local coatOn = nil
         local okCoat, coatRes = pcall(showBenchCoat, record, ore, record and ore.CurrentVoxelWorld)
@@ -1799,16 +2274,19 @@ loadDetections()
 Polish.setEnabled(true)
 Polish.setLogger(log)
 Saw.setLogger(log)
+Crusher.setLogger(log)
 Panel.setLogger(log)
 Outfit.setNotifier(function(player, text)
     return Panel.showToast(player, player, text)
 end)
 
 local nextSync, nextPolish, polishDone = 0, 0, false
+local crusherHooksDone, merchantHooksDone = false, false
 local function tick()
     local now = os.clock()
     guarded(Panel.tickToast, now)
-    if activeMode or outfitPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil, true) end
+    if Crusher.isBusy() then guarded(Crusher.step, now) end
+    if activeMode or outfitPageOpen or crusherPageOpen then guarded(Panel.pollInputs, activeMode == 'workbench' and now < benchBusyUntil, true) end
     if activeMode == 'workbench' then
         local okSaw, sawUpdated, sawMsg = pcall(Saw.step)
         if not okSaw then
@@ -1835,41 +2313,60 @@ local function tick()
             polishDone = true
         end
     end
-    if wantInspect then
-        wantInspect = false
+    if auto.wantCounter then
+        auto.wantCounter = false
+        guarded(runAutoCounter)
+        guarded(refreshUI)
+    end
+    if want.inspect then
+        want.inspect = false
         guarded(inspect)
         guarded(refreshUI)
     end
-    if wantToggleLight then
-        wantToggleLight = false
+    if want.toggleLight then
+        want.toggleLight = false
         guarded(toggleLight)
         guarded(refreshUI)
     end
-    if wantBenchInspect then
-        wantBenchInspect = false
+    if auto.wantBench then
+        auto.wantBench = false
+        guarded(runAutoWorkbench)
+        guarded(refreshUI)
+    end
+    if want.benchInspect then
+        want.benchInspect = false
         guarded(inspectWorkbench)
         guarded(refreshUI)
     end
-    if wantBenchLight then
-        wantBenchLight = false
+    if want.benchLight then
+        want.benchLight = false
         guarded(toggleBenchLight)
         guarded(refreshUI)
     end
-    if wantSawAction then
-        local cmd = wantSawAction
-        wantSawAction = nil
+    if want.sawAction then
+        local cmd = want.sawAction
+        want.sawAction = nil
         guarded(Saw.action, cmd)
         guarded(refreshUI)
     end
-    if wantLoupe then
-        local mode = wantLoupe
-        wantLoupe = nil
+    if want.loupe then
+        local mode = want.loupe
+        want.loupe = nil
         local ok, err = pcall(toggleLoupe, mode)
         if not ok then log(err); loupeMessage('放大镜初始化失败，详见 UE4SS.log') end
         guarded(refreshUI)
     end
     if now >= nextSync then
         nextSync = now + 0.15
+        if not crusherHooksDone then
+            local okC, doneC = pcall(Crusher.tryAttach, now)
+            if okC and doneC then crusherHooksDone = true end
+        end
+        if not merchantHooksDone then
+            local okM, doneM = pcall(tryAttachMerchantHooks, now)
+            if okM and doneM then merchantHooksDone = true end
+        end
+        if detectionsDirty then guarded(flushDetectionsIfDue, now) end
         if session then
             local ok, err = pcall(sync)
             if not ok then log(err); guarded(clear) end

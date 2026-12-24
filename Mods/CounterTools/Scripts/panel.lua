@@ -45,6 +45,7 @@ local hooksReady = false
 local counterUI = nil
 local workbenchUI = nil
 local adornmentUI = nil
+local crusherUI = nil
 local toastUI = nil
 local cardUI = nil
 local oreTags = {}
@@ -421,6 +422,7 @@ function M.pollInputs(busy, allowHookThrottle)
     pollDragHandle(workbenchUI)
     pollDragHandle(shopUI)
     pollDragHandle(adornmentUI)
+    pollDragHandle(crusherUI)
     -- 连续凿石期间降频轮询；事件钩子已挂接且无按压态时，主循环兜底轮询也降频至 ~12Hz（点击钩子与拖动仍每帧即时响应）。
     if busy then
         local now = os.clock()
@@ -1287,7 +1289,7 @@ function M.clearCardReadout()
     cardUI = nil
 end
 
-function M.updateCardReadout(ctx, player, box, r, colors)
+function M.updateCardReadout(ctx, player, box, r, colors, merchant)
     if not valid(box) or not r then
         M.clearCardReadout()
         return false
@@ -1305,12 +1307,13 @@ function M.updateCardReadout(ctx, player, box, r, colors)
         root:SetMaxDesiredWidth(144)
         local lines = spawnWidget('/Script/UMG.VerticalBox', root)
         root:SetContent(lines)
+        local tSource = makeText(ctx, player, '', PATH_STYLE_SS, COL.gold)
         local tRel = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
         local tCor = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
         local tAct = makeText(ctx, player, '', PATH_STYLE_SS, COL.muted)
         local tColor = makeText(ctx, player, '', PATH_STYLE_SS, COL.parchment)
         local tStale = makeText(ctx, player, '切割前读数，可重新检测', PATH_STYLE_SS, COL.muted)
-        for _, tw in ipairs({tRel, tCor, tAct, tColor, tStale}) do
+        for _, tw in ipairs({tSource, tRel, tCor, tAct, tColor, tStale}) do
             pcall(function() if valid(tw.TextBlock) then tw.TextBlock:SetAutoWrapText(true) end end)
         end
         addVChild(lines, tRel, 4, 2)
@@ -1318,14 +1321,19 @@ function M.updateCardReadout(ctx, player, box, r, colors)
         addVChild(lines, tAct, 0, 2)
         addVChild(lines, tColor, 0, 2)
         addVChild(lines, tStale, 0, 2)
+        addVChild(lines, tSource, 2, 2)
 
         assert(valid(box:AddChildToVerticalBox(root)), '无法添加矿石读数行')
-        cardUI = {boxAddr = boxAddr, root = root, relic = tRel, corrupt = tCor, active = tAct, color = tColor, stale = tStale}
+        cardUI = {boxAddr = boxAddr, root = root, source = tSource, relic = tRel, corrupt = tCor, active = tAct, color = tColor, stale = tStale}
     end
 
+    local sourceName = (type(merchant) == 'string' and merchant ~= '') and merchant or nil
     local stale = r.stale and true or false
-    if cardUI.key == r.key and cardUI.result == r.result and cardUI.colors == colors and cardUI.staleFlag == stale then return true end
-    cardUI.key, cardUI.result, cardUI.colors, cardUI.staleFlag = r.key, r.result, colors, stale
+    if cardUI.key == r.key and cardUI.result == r.result and cardUI.colors == colors
+        and cardUI.staleFlag == stale and cardUI.merchant == sourceName then return true end
+    cardUI.key, cardUI.result, cardUI.colors, cardUI.staleFlag, cardUI.merchant = r.key, r.result, colors, stale, sourceName
+    cardUI.source:SetVisibility(sourceName and VIS_HIT_INVIS or VIS_COLLAPSED)
+    if sourceName then setText(cardUI.source, '来源：' .. sourceName, COL.gold) end
     cardUI.stale:SetVisibility(stale and VIS_HIT_INVIS or VIS_COLLAPSED)
     cardUI.color:SetVisibility(colors and VIS_HIT_INVIS or VIS_COLLAPSED)
     if colors then setText(cardUI.color, '照色：' .. table.concat(colors,'、'), COL.parchment) end
@@ -1673,6 +1681,100 @@ function M.hasAdornmentOutfit()
     return adornmentUI ~= nil and valid(adornmentUI.win)
 end
 
+local function closeCrusher()
+    if not crusherUI then return end
+    for k, rec in pairs(tglCallbacks) do
+        if rec == crusherUI.tglAutoSleepRec or rec == crusherUI.tglKeepPulvRec then
+            tglCallbacks[k] = nil
+        end
+    end
+    if valid(crusherUI.win) then
+        pcall(function() crusherUI.win:RemoveFromParent() end)
+    end
+    crusherUI = nil
+end
+
+local function buildCrusherUI(ctx, player, vm, handlers)
+    ensureHooks()
+    closeCrusher()
+    local win, root = createToolbarShell(ctx, player, 8, 6, 10, 6, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 550, VIS_VISIBLE)
+    local ui = {
+        win = win,
+        root = root,
+        ctx = ctx,
+        player = player,
+        handlers = handlers or {},
+        playerId = addr(player),
+        posNorm = parsePosition(vm.position),
+        defaultX = DEFAULT_PANEL_X,
+        defaultY = DEFAULT_PANEL_Y,
+        lastX = DEFAULT_PANEL_X,
+        lastY = DEFAULT_PANEL_Y,
+        dragging = nil,
+        visible = true,
+    }
+
+    local header = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
+    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 26, nil)
+    ui.handleBtn = handleBtn
+    addHChild(header, handleBox, 0, 4, 2)
+    addHChild(header, makeText(ctx, player, '破碎机辅助', PATH_STYLE_S, COL.gold), 0, 0, 2)
+    addVChild(root, header, 0, 4)
+
+    local row = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() row:SetVisibility(VIS_SELF_INVIS) end)
+    local autoSleepOn = vm.autoSleep == true
+    local keepPulvOn = vm.keepPulverize == true
+    local tglAutoSleep, autoSleepRec = makeToggle(ctx, player, '睡前自动启动', autoSleepOn, function(on)
+        local fn = ui.handlers and ui.handlers.onToggleAutoSleep
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    local tglKeepPulv, keepPulvRec = makeToggle(ctx, player, '彻底粉碎记忆', keepPulvOn, function(on)
+        local fn = ui.handlers and ui.handlers.onToggleKeepPulverize
+        if fn then fn(on) end
+    end, PATH_STYLE_SS)
+    autoSleepRec.panel = ui
+    keepPulvRec.panel = ui
+    ui.tglAutoSleep, ui.tglAutoSleepRec = tglAutoSleep, autoSleepRec
+    ui.tglKeepPulv, ui.tglKeepPulvRec = tglKeepPulv, keepPulvRec
+    addHChild(row, tglAutoSleep, 0, 8, 2)
+    addHChild(row, tglKeepPulv, 0, 0, 2)
+    addVChild(root, row, 0, 0)
+    return ui
+end
+
+function M.updateCrusher(ctx, player, vm, handlers)
+    if not vm or vm.hidden or not valid(player) then closeCrusher(); return end
+    if needsToolbar(crusherUI, player) then
+        closeCrusher()
+        crusherUI = buildCrusherUI(ctx or player, player, vm, handlers)
+    end
+    local ui = crusherUI
+    ui.ctx = ctx or player
+    ui.player = player
+    if handlers then ui.handlers = handlers end
+    local wantAuto = vm.autoSleep == true
+    if ui.tglAutoSleepRec and ui.tglAutoSleepRec.lastOn ~= wantAuto then
+        ui.tglAutoSleepRec.lastOn = wantAuto
+        pcall(function() ui.tglAutoSleep:SetIsOn(wantAuto, false, false) end)
+    end
+    local wantPulv = vm.keepPulverize == true
+    if ui.tglKeepPulvRec and ui.tglKeepPulvRec.lastOn ~= wantPulv then
+        ui.tglKeepPulvRec.lastOn = wantPulv
+        pcall(function() ui.tglKeepPulv:SetIsOn(wantPulv, false, false) end)
+    end
+    syncPanelPosition(ui, vm)
+end
+
+function M.hideCrusher()
+    closeCrusher()
+end
+
+function M.hasCrusher()
+    return crusherUI ~= nil and valid(crusherUI.win)
+end
+
 function M.showToast(ctx, player, text, seconds)
     if not valid(ctx) or not valid(player) then return false end
     closeToast()
@@ -1705,6 +1807,7 @@ end
 function M.destroyAll()
     closeShop()
     closeAdornment()
+    closeCrusher()
     closeToast()
     shopPosNorm=nil
     destroyToolbar(counterUI)
@@ -1717,6 +1820,7 @@ end
 function M._resetForTest()
     closeShop()
     closeAdornment()
+    closeCrusher()
     closeToast()
     shopPosNorm=nil
     btnCallbacks = {}

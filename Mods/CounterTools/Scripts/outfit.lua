@@ -447,6 +447,9 @@ local TOOL_OUTFITS = {
     BP_Tool_RepairGreaseInjector_C = 'consumables',
     BP_Tool_Sprayer_C = 'consumables',
     BP_Tool_CorruptionInjector_C = 'consumables',
+    BP_Tool_CopingSaw_C = 'consumables',
+    BP_Tool_CopingSaw_Separation_C = 'consumables',
+    BP_Tool_Blowtorch_C = 'consumables',
 }
 
 function M.heldToolOutfit(station)
