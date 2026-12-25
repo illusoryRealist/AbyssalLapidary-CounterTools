@@ -30,6 +30,8 @@ local station, player, handler
 local hookAttached = false
 local hookEnhanced = true
 local lastObserved = nil
+local lockedPlaneIdx = nil
+local lockedPlaneK = nil
 local uiDirty = false
 local lastNotice = nil
 local cachedMath, cachedGS
@@ -387,6 +389,11 @@ local function applyPose(saw, ore, baseBlade, baseCut, step, source)
         logFn(('线锯切面写入失败(%s): bladeOk=%s cutOk=%s'):format(tostring(source or '?'), tostring(okB), tostring(okC)))
         return false
     end
+    local resolvedBlade = M.bladeAxis(baseBlade, baseCut, step)
+    if resolvedBlade then
+        writeIntVector(saw, 'SnapBladeAxis', resolvedBlade)
+    end
+    writeIntVector(saw, 'SnapCutAxis', baseCut)
     pcall(function()
         saw.SawDirectionStep = step
         saw.bHasSnapCandidate = false
@@ -400,18 +407,18 @@ local function applyPose(saw, ore, baseBlade, baseCut, step, source)
     local label = idx and PLANES[idx].label or '?'
     local cutIdx, cutSign = unitAxisIndex(baseCut)
     local axisTag = cutIdx and ((cutSign < 0 and '-' or '+') .. AXIS_NAMES[cutIdx]) or '?'
-    lastNotice = ('线锯：%s（进刀 %s）'):format(label, axisTag)
-    uiDirty = true
-    logFn(('线锯切面(%s)：%s · 进刀 %s · %d°'):format(tostring(source or '?'), label, axisTag, step * 45))
+    if source ~= '锁定维持' then
+        lastNotice = ('线锯：%s（进刀 %s）'):format(label, axisTag)
+        uiDirty = true
+        logFn(('线锯切面(%s)：%s · 进刀 %s · %d°'):format(tostring(source or '?'), label, axisTag, step * 45))
+    end
     return true
 end
 
--- UE4SS 蓝图 Script Hook 在原版 OnToolAdjust1/2_Event 执行后同步触发。
--- 翻转键 (OnToolAdjust2_Event) 后置回调读取翻转前缓存的 lastObserved，直接顺切至全部 9 个切面的下一个，
--- 避免原版两轴死循环与 45° 清零，且同步覆写使当前帧绿网格立刻更新。
 local function onRotateAfter(selfP)
     local saw = selfP and selfP.get and selfP:get() or nil
     if not valid(saw) or not isSawTool(saw) or isSawLocked(saw) then return end
+    lockedPlaneIdx, lockedPlaneK = nil, nil
     local bb, bc, step = readSawState(saw)
     recordObserved(saw, bb, bc, step)
     uiDirty = true
@@ -421,6 +428,7 @@ local function onTurnAfter(selfP)
     if not hookEnhanced then return end
     local saw = selfP and selfP.get and selfP:get() or nil
     if not valid(saw) or not isSawTool(saw) or isSawLocked(saw) then return end
+    lockedPlaneIdx, lockedPlaneK = nil, nil
     local sawId = addr(saw)
     local bb, bc, step
     if lastObserved and lastObserved.id == sawId then
@@ -461,7 +469,7 @@ end
 function M.bind(bench, controller)
     if not valid(bench) then
         station, player, handler = nil, nil, nil
-        lastObserved, uiDirty, lastNotice = nil, false, nil
+        lastObserved, lockedPlaneIdx, lockedPlaneK, uiDirty, lastNotice = nil, nil, nil, false, nil
         cachedToolId, cachedToolIsSaw, nextObservePoll = nil, false, 0
         return
     end
@@ -498,20 +506,39 @@ function M.heldSaw()
     return tool
 end
 
--- 每帧检查键位更新通知；姿态缓存以 20Hz 同步，避免 60Hz 重复反射读取。
+-- 每帧检查键位更新通知与对准锁定；常规姿态缓存以 20Hz 同步，锁定对准时实时纠偏防止鼠标移回矿石时被游戏覆写。
 function M.step()
     local saw = M.heldSaw()
     if valid(saw) then
-        local now = os.clock()
-        if not lastObserved or lastObserved.id ~= cachedToolId or now >= nextObservePoll then
-            nextObservePoll = now + 0.05
-            if not isSawLocked(saw) then
+        local lockedNow = isSawLocked(saw)
+        if lockedNow then
+            -- 已经锁定进刀/正在锯切，无需再覆盖切面
+        elseif lockedPlaneIdx and PLANES[lockedPlaneIdx] then
+            local bb, bc, step = readSawState(saw)
+            local curIdx = M.planeIndex(bb, bc, step)
+            if curIdx ~= lockedPlaneIdx then
+                local ore = currentOre()
+                local targetNormal = PLANES[lockedPlaneIdx].normal
+                local forceCut = (isUnitAxis(bc) and dot(bc, targetNormal) == 0) and bc or nil
+                local localLook, localRight = readCameraAxes(station, player, ore)
+                local nb, nc, ns = M.poseForPlane(lockedPlaneIdx, localLook, localRight, bb, bc, forceCut)
+                if nb and nc then
+                    applyPose(saw, ore, nb, nc, ns, '锁定维持')
+                end
+            else
+                recordObserved(saw, bb, bc, step)
+            end
+        else
+            local now = os.clock()
+            if not lastObserved or lastObserved.id ~= cachedToolId or now >= nextObservePoll then
+                nextObservePoll = now + 0.05
                 local bb, bc, step = readSawState(saw)
                 recordObserved(saw, bb, bc, step)
             end
         end
     else
         lastObserved = nil
+        lockedPlaneIdx, lockedPlaneK = nil, nil
     end
     if uiDirty then
         uiDirty = false
@@ -531,16 +558,89 @@ function M.getState()
     local plane = idx and PLANES[idx] or nil
     local cutIdx, cutSign = unitAxisIndex(bc)
     local axisTag = cutIdx and ((cutSign < 0 and '-' or '+') .. AXIS_NAMES[cutIdx]) or '?'
+    local snapDeltaK = nil
+    local tracing = nil
+    local hasSnap = false
+    local snapPos = nil
+    local snapNormal = nil
+    local snapK = nil
+    pcall(function()
+        local t = saw.bTracingVoxelWorld
+        if type(t) == 'boolean' then tracing = t end
+    end)
+    pcall(function() hasSnap = saw.bHasSnapCandidate == true end)
+    if tracing == nil then tracing = hasSnap end
+    if hasSnap then
+        snapPos = readIntVector(saw, 'SnapVoxelPosition')
+        local sBlade = readIntVector(saw, 'SnapBladeAxis')
+        local sCut = readIntVector(saw, 'SnapCutAxis')
+        if sBlade and sCut then
+            snapNormal = canonicalNormal(cross(sBlade, sCut))
+        end
+        if not snapNormal and plane then
+            snapNormal = ivec(plane.normal.X, plane.normal.Y, plane.normal.Z)
+        end
+        if snapPos and snapNormal then
+            snapK = snapPos.X * snapNormal.X + snapPos.Y * snapNormal.Y + snapPos.Z * snapNormal.Z
+        end
+    end
+    if lockedPlaneIdx and lockedPlaneK ~= nil and PLANES[lockedPlaneIdx] and hasSnap and snapPos then
+        local n = PLANES[lockedPlaneIdx].normal
+        local curK = snapPos.X * n.X + snapPos.Y * n.Y + snapPos.Z * n.Z
+        snapDeltaK = curK - lockedPlaneK
+    end
     return {
         active = true,
         locked = isSawLocked(saw),
         planeIndex = idx,
+        lockedPlaneIndex = lockedPlaneIdx,
+        lockedPlaneK = lockedPlaneK,
+        snapDeltaK = snapDeltaK,
+        tracing = tracing,
+        hasSnap = hasSnap,
+        snapPos = snapPos,
+        snapNormal = snapNormal,
+        snapK = snapK,
         kind = plane and plane.kind or nil,
         label = plane and plane.label or '待贴合',
         axisTag = axisTag,
         step = step,
         angle = step * 45,
     }
+end
+
+function M.alignPlane(planeIdx, targetK)
+    local saw = M.heldSaw()
+    if not valid(saw) or isSawLocked(saw) then return false end
+    local idx = tonumber(planeIdx)
+    if not idx or not PLANES[idx] then return false end
+    local kVal = tonumber(targetK)
+    if lockedPlaneIdx == idx and (kVal == nil or lockedPlaneK == kVal) then
+        lockedPlaneIdx, lockedPlaneK = nil, nil
+        lastNotice = '线锯：已取消切面锁定'
+        uiDirty = true
+        return true
+    end
+    local ore = currentOre()
+    local localLook, localRight = readCameraAxes(station, player, ore)
+    local bb, bc = readSawState(saw)
+    local nb, nc, ns = M.poseForPlane(idx, localLook, localRight, bb, bc)
+    if not (nb and nc) then return false end
+    local ok = applyPose(saw, ore, nb, nc, ns, '对准分割')
+    if ok then
+        lockedPlaneIdx = idx
+        lockedPlaneK = kVal
+        lastNotice = ('线锯已锁定：%s · 移至侧面下刀（再点解锁）'):format(PLANES[idx].label)
+        uiDirty = true
+    end
+    return ok
+end
+
+function M.clearAlignLock()
+    if lockedPlaneIdx then
+        lockedPlaneIdx, lockedPlaneK = nil, nil
+        uiDirty = true
+    end
 end
 
 function M.action(cmd)
@@ -552,6 +652,7 @@ function M.action(cmd)
     local curIdx = M.planeIndex(bb, bc, step)
 
     if cmd == 'nextPlane' or cmd == 'prevPlane' then
+        lockedPlaneIdx, lockedPlaneK = nil, nil
         local targetIdx
         if curIdx then
             targetIdx = ((curIdx - 1 + (cmd == 'nextPlane' and 1 or -1)) % #PLANES) + 1
@@ -561,6 +662,7 @@ function M.action(cmd)
         local nb, nc, ns = M.poseForPlane(targetIdx, localLook, localRight, bb, bc)
         return nb ~= nil and applyPose(saw, ore, nb, nc, ns, cmd) or false
     elseif cmd == 'toggleKind' then
+        lockedPlaneIdx, lockedPlaneK = nil, nil
         -- 一键在直切区 (1) 和 45° 斜面区 (4) 间直跳
         local targetIdx = (curIdx and curIdx >= 4) and 1 or 4
         local nb, nc, ns = M.poseForPlane(targetIdx, localLook, localRight, bb, bc)
@@ -581,6 +683,8 @@ function M._resetForTest()
     hookAttached = false
     hookEnhanced = true
     lastObserved = nil
+    lockedPlaneIdx = nil
+    lockedPlaneK = nil
     uiDirty = false
     lastNotice = nil
     cachedMath, cachedGS = nil, nil

@@ -2,7 +2,7 @@
 
 A UE4SS Lua mod for **Abyssal Lapidary** that turns repetitive counter and workbench tool usage into a draggable toolbar. It only removes busywork: vanilla values, drop rates, polish floor, and gem identification time are left unchanged.
 
-Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.11.0**.
+Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.12.0**.
 
 > **Creation and publishing notice**: This mod was created and published by AI.
 
@@ -14,6 +14,7 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.11.0**.
 - **Whetstone polish-all**: enabled on the workbench by default; one repair with a vanilla whetstone polishes all repairable faces (including small damaged areas on large multi-facet surfaces) with the vanilla ~8% per-face damage floor and durability cost. Sandpaper is unchanged.
 - **Precision chisel and hand drill**: optional precision chisel auto-stop, same-ore chaining, and hand drill single-strike; stops after a selection is cut through, chains same-ore selections, pauses on a different or unconfirmed ore, and strikes once per hand drill press; ordinary tools are unaffected.
 - **Coping saw plane assist**: a plane bar appears on the workbench while holding the coping saw; switch between straight and 45° diagonal cuts, step through all nine planes in order, or flip the feed side. Keyboard rotate and flip controls also advance through planes in order facing the current view; controls are locked while the saw is locked or cutting.
+- **Gem pre-cut preview**: When an overweight facetable gem is on the workbench, the Pre-cut Gem panel previews plans for one to three pieces. Adjust the weight limit per piece and rank plans by power, estimated value, or retained weight. While holding the coping saw, align and lock onto a suggested split plane and see clearance or intersection warnings. The mod does not cut for you.
 - **Merchant purchase toolbar**: "Max Quantity" and "Buy All" in tea merchant and hardware store windows; the confirm view shows total cost and insufficient/unreadable balance states; closing restores the counter toolbar.
 - **Automatic loupe identification**: identifies truly exposed gems and mineral outcrops one by one without x-ray or identifying inner minerals through an outer layer, keeping vanilla observation time and codex, merchant investigation, and anomaly triggers; cancellable, and names any blocking window.
 - **Outfit auto-switch**: bind saved adornment presets on the character adornment page for workbench, consumables, faceting, selling, and buying; clicking a preset cycles and saves it, with clear and remembered position; switching runs once when entering the matching scene or picking up a matching tool, the character sell page and delivery/commission page also trigger the sell preset, stays silent when jewelry is unchanged, and both auto-switch and prompt notice can be turned off. The coping saw and blowtorch trigger the consumables preset.
@@ -25,8 +26,8 @@ Tested on Steam Windows game **v1.0.7** (UE 5.7). Version **v1.11.0**.
 
 Download from the Releases page:
 
-- **`CounterTools-v1.11.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
-- **`CounterTools-v1.11.0.zip`** — scripts only, for players who already have UE4SS.
+- **`CounterTools-v1.12.0-OneClick.zip`** — recommended; bundles the UE4SS experimental build and installs via `Install.cmd`.
+- **`CounterTools-v1.12.0.zip`** — scripts only, for players who already have UE4SS.
 
 One-click steps:
 
@@ -52,6 +53,7 @@ Uninstall with `Uninstall.cmd`, or delete `ue4ss\Mods\CounterTools` after closin
 - Same-ore chaining pauses instead of striking when the next selection's ore type cannot be confirmed.
 - Coping saw plane assist depends on game v1.0.7 saw fields and blueprint events and may need updating after a game patch; vanilla cutting rules and durability costs are unchanged.
 - Crusher assist depends on game v1.0.7 crusher, bed, and UI events and may need updating after a game patch; vanilla outputs, timings, and ore costs are unchanged.
+- Pre-cut power and prices are estimates; actual results depend on cutting and faceting.
 - The merchant purchase toolbar supports the tea merchant and hardware store only.
 - Outfit auto-switch requires saved adornment presets in the game; a deleted or renamed preset causes that switch to fail and logs the reason. Sell, buy, and tool-based triggers rely on game v1.0.7 UI states and may need updating after a game patch.
 - Check `GCMC\Binaries\Win64\ue4ss\UE4SS.log` for lines tagged `[CounterTools]`.

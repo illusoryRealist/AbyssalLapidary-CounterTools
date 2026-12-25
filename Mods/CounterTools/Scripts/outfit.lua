@@ -500,6 +500,51 @@ function M.heldToolOutfit(station)
     return nil
 end
 
+local function applyFunction(f, player)
+    local name = assignment[f.key]
+    if not name then return end
+    local ok, err, changed = M.apply(name, player)
+    if not ok then
+        logFn(f.label .. '自动切换失败：' .. tostring(err))
+        if promptEnabled then showNotice(player, f.label .. '切换失败：' .. tostring(err)) end
+    elseif changed then
+        logFn('已自动切换' .. f.label .. '：' .. name)
+        if promptEnabled then showNotice(player, '已切换：' .. name) end
+    end
+end
+
+local FACET_FUNC = FUNCTIONS[3]
+local FACET_BEGIN_SESSION = '/Script/GCMC.FacetFlowComponent:BeginSession'
+local FACET_PREPARE_MOTION = '/Script/GCMC.FacetCutTimingLibrary:PrepareAdaptiveFacetMotion'
+local facetHooked = false
+local facetHookPlayer = nil
+
+-- 刻面台点击「开始切割」时，蓝图在同一帧内同步调用 InitFacetFlow(BeginSession) 与 SetFacetState(ReadyToMoveGem)
+-- 并立即读取 FacetPerfectExpansion / 速度等角色属性计算第 1 刀区间。
+-- 仅靠 16ms 轮询 pawn.State 会晚一帧导致第 1 刀吃不到刻面套装；
+-- 挂接 C++ Native 前置钩子可在 BeginSession / PrepareAdaptiveFacetMotion 执行前同步换装。
+function M.ensureFacetHook(player)
+    if valid(player) then facetHookPlayer = player end
+    if facetHooked then return true end
+    if type(RegisterHook) ~= 'function' or type(StaticFindObject) ~= 'function' then return false end
+    local function preFacetStart()
+        if not enabled or active.facet then return end
+        if not assignment.facet or not valid(facetHookPlayer) then return end
+        active.facet = true
+        applyFunction(FACET_FUNC, facetHookPlayer)
+    end
+    local hooked = false
+    for _, path in ipairs({ FACET_BEGIN_SESSION, FACET_PREPARE_MOTION }) do
+        local fn = StaticFindObject(path)
+        if valid(fn) then
+            local ok = pcall(RegisterHook, path, preFacetStart)
+            if ok then hooked = true end
+        end
+    end
+    if hooked then facetHooked = true end
+    return facetHooked
+end
+
 -- 工具以实例地址触发，其他场景以布尔值触发；信号消失后允许再次切换。
 function M.observe(signals, player)
     signals = type(signals) == 'table' and signals or {}
@@ -520,17 +565,7 @@ function M.observe(signals, player)
             trigger = pickedUp or (trigger and not signals.consumables)
         end
         if trigger then
-            local name = assignment[f.key]
-            if name then
-                local ok, err, changed = M.apply(name, player)
-                if not ok then
-                    logFn(f.label .. '自动切换失败：' .. tostring(err))
-                    if promptEnabled then showNotice(player, f.label .. '切换失败：' .. tostring(err)) end
-                elseif changed then
-                    logFn('已自动切换' .. f.label .. '：' .. name)
-                    if promptEnabled then showNotice(player, '已切换：' .. name) end
-                end
-            end
+            applyFunction(f, player)
         end
     end
 end
@@ -541,6 +576,7 @@ function M._resetForTest()
     nextGoOutFind, nextAuctionFind = 0, 0
     goOutCache, auctionCache = nil, nil
     goOutHooked, goOutHookChecked = false, false
+    facetHooked, facetHookPlayer = false, nil
     subLibCache, subClsCache, subInstanceCache = nil, nil, nil
     toolHandlingClsCache, handlingStationId, handlingCompCache = nil, nil, nil
     heldToolAddrCache, heldToolOutfitCache = nil, nil

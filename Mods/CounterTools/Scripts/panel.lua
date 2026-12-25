@@ -44,6 +44,7 @@ local hooksReady = false
 
 local counterUI = nil
 local workbenchUI = nil
+local facetUI = nil
 local adornmentUI = nil
 local crusherUI = nil
 local toastUI = nil
@@ -258,14 +259,39 @@ local function makeToggle(ctx, player, label, initialOn, onChanged, stylePath)
     return tgl, rec
 end
 
--- 面板拖动与位置：两个面板各自保存归一化坐标，松手时才回调一次 onMove。
+-- 面板拖动与位置：所有可拖动面板各自保存归一化坐标，松手时才回调一次 onMove。
 local DEFAULT_PANEL_X = 24
 local DEFAULT_PANEL_Y = 140
-local DRAG_HANDLE_LABEL = '≡'
-local DRAG_HANDLE_WIDTH = 24
+local DEFAULT_FACET_X = 24
+local DEFAULT_FACET_Y = 260
+local DRAG_HANDLE_LABEL = '拖'
+local DRAG_HANDLE_WIDTH = 26
+local COUNTER_STATUS_WIDTH = 440
+local WORKBENCH_STATUS_WIDTH = 348
+local SHOP_STATUS_WIDTH = 220
 local LOUPE_LABEL = '放大镜'
 local LOUPE_BUSY_LABEL = '取消鉴定'
 local LOUPE_BUTTON_WIDTH = 80
+
+local function makeDragHandle(ctx, player, outer, height)
+    local box, btn = makeButton(ctx, player, outer, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, height or 28, nil, PATH_STYLE_SS)
+    pcall(function()
+        btn.EnableSound = false
+        btn.AutoHoverAnim = false
+    end)
+    return box, btn
+end
+
+local function makeWrappedStatus(ctx, player, outer, maxWidth, color)
+    local box = spawnWidget('/Script/UMG.SizeBox', outer)
+    pcall(function() box:SetMaxDesiredWidth(maxWidth) end)
+    pcall(function() box:SetVisibility(VIS_COLLAPSED) end)
+    local txt = makeText(ctx, player, '', PATH_STYLE_SS, color or COL.status)
+    pcall(function() if valid(txt.TextBlock) then txt.TextBlock:SetAutoWrapText(true) end end)
+    pcall(function() txt:SetVisibility(VIS_COLLAPSED) end)
+    pcall(function() box:SetContent(txt) end)
+    return box, txt
+end
 
 local cachedLayoutLib
 
@@ -413,6 +439,9 @@ local function recVisible(rec)
     if p.visible == false then return false end
     if rec.inSettings and not p.settingsOpen then return false end
     if rec.inSaw and not p.sawActive then return false end
+    if rec.inFacet and not p.facetActive then return false end
+    if rec.inFacetSaw and not p.facetSawActive then return false end
+    if rec.inWeightReset and not p.customTarget then return false end
     if rec.inRows and p.enabled == false then return false end
     return true
 end
@@ -420,6 +449,7 @@ end
 function M.pollInputs(busy, allowHookThrottle)
     pollDragHandle(counterUI)
     pollDragHandle(workbenchUI)
+    pollDragHandle(facetUI)
     pollDragHandle(shopUI)
     pollDragHandle(adornmentUI)
     pollDragHandle(crusherUI)
@@ -536,11 +566,11 @@ local function buildCounterUI(ctx, player, handlers, showTags, autoInspect)
     destroyToolbar(counterUI)
     counterUI = nil
 
-    local win, root = createToolbarShell(ctx, player, 8, 5, 10, 5, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
+    local win, root = createToolbarShell(ctx, player, 8, 5, 8, 5, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
 
     local bar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() bar:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn   = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
+    local handleBox, handleBtn   = makeDragHandle(ctx, player, win, 30)
     local inspectBox, btnInspect = makeButton(ctx, player, win, '一键检测', 84, 30, function()
         local fn = counterUI and counterUI.handlers and counterUI.handlers.onInspect
         if fn then fn() end
@@ -569,9 +599,8 @@ local function buildCounterUI(ctx, player, handlers, showTags, autoInspect)
     addHChild(bar, tglPin, 0, 0, 2)
     addVChild(root, bar, 0, 0)
 
-    local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
-    pcall(function() statusText:SetVisibility(VIS_COLLAPSED) end)
-    addVChild(root, statusText, 4, 0)
+    local statusBox, statusText = makeWrappedStatus(ctx, player, win, COUNTER_STATUS_WIDTH, COL.status)
+    addVChild(root, statusBox, 4, 0)
 
     counterUI = {
         win = win,
@@ -588,6 +617,7 @@ local function buildCounterUI(ctx, player, handlers, showTags, autoInspect)
         autoInspectRec = autoInspectRec,
         tglPin = tglPin,
         tglPinRec = tglPinRec,
+        statusBox = statusBox,
         statusText = statusText,
         posNorm = nil,
         lastX = DEFAULT_PANEL_X,
@@ -663,8 +693,10 @@ function M.updateCounter(ctx, player, vm, handlers)
         ui.status, ui.statusTone = vm.statusText, tone
         if ui.status and ui.status ~= '' then
             setText(ui.statusText, ui.status, toneColor(tone))
+            ui.statusBox:SetVisibility(VIS_HIT_INVIS)
             ui.statusText:SetVisibility(VIS_HIT_INVIS)
         else
+            ui.statusBox:SetVisibility(VIS_COLLAPSED)
             ui.statusText:SetVisibility(VIS_COLLAPSED)
         end
     end
@@ -992,13 +1024,13 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
     destroyToolbar(workbenchUI)
     workbenchUI = nil
 
-    local win, root = createToolbarShell(ctx, player, 8, 4, 8, 4, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
+    local win, root = createToolbarShell(ctx, player, 8, 5, 8, 5, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 500, VIS_VISIBLE)
 
     local showTags = (vm.showTags ~= nil) and (vm.showTags and true or false) or (vm.pinInfo and true or false)
     local autoInspect = vm.autoInspect and true or false
     local actionBar = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() actionBar:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn     = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 30, nil)
+    local handleBox, handleBtn     = makeDragHandle(ctx, player, win, 30)
     local inspectBox, btnInspect   = makeButton(ctx, player, win, '一键检测', 80, 30, function()
         local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onInspect
         if fn then fn() end
@@ -1068,17 +1100,16 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         local fn = workbenchUI and workbenchUI.handlers and workbenchUI.handlers.onSawAction
         if fn then fn(cmd) end
     end
-    local sawPlaneBox, btnSawPlane = makeButton(ctx, player, win, '待贴合', 96, 26, function() fireSaw('toggleKind') end, PATH_STYLE_SS)
-    local sawNextBox, btnSawNext = makeButton(ctx, player, win, '下一切面', 88, 26, function() fireSaw('nextPlane') end, PATH_STYLE_SS)
-    local sawFlipBox, btnSawFlip = makeButton(ctx, player, win, '换侧进刀', 88, 26, function() fireSaw('flipCut') end, PATH_STYLE_SS)
+    local sawPlaneBox, btnSawPlane = makeButton(ctx, player, win, '待贴合', 112, 26, function() fireSaw('toggleKind') end, PATH_STYLE_SS)
+    local sawNextBox, btnSawNext = makeButton(ctx, player, win, '下一切面', 80, 26, function() fireSaw('nextPlane') end, PATH_STYLE_SS)
+    local sawFlipBox, btnSawFlip = makeButton(ctx, player, win, '换侧进刀', 80, 26, function() fireSaw('flipCut') end, PATH_STYLE_SS)
     addHChild(sawBar, sawPlaneBox, 0, 6, 2)
     addHChild(sawBar, sawNextBox, 0, 6, 2)
     addHChild(sawBar, sawFlipBox, 0, 0, 2)
     addVChild(root, sawBar, 3, 0)
 
-    local statusText = makeText(ctx, player, '', PATH_STYLE_SS, COL.status)
-    pcall(function() statusText:SetVisibility(VIS_COLLAPSED) end)
-    addVChild(root, statusText, 2, 0)
+    local statusBox, statusText = makeWrappedStatus(ctx, player, win, WORKBENCH_STATUS_WIDTH, COL.status)
+    addVChild(root, statusBox, 2, 0)
 
     local sawButtons = {btnSawPlane, btnSawNext, btnSawFlip}
     workbenchUI = {
@@ -1112,6 +1143,7 @@ local function buildWorkbenchUI(ctx, player, vm, handlers)
         autoInspectRec = autoInspectRec,
         tglPin = tglPin,
         tglPinRec = tglPinRec,
+        statusBox = statusBox,
         statusText = statusText,
         posNorm = nil,
         lastX = DEFAULT_PANEL_X,
@@ -1238,7 +1270,14 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         pcall(function() ui.sawBar:SetVisibility(sawOn and VIS_SELF_INVIS or VIS_COLLAPSED) end)
     end
     if sawOn then
-        local sawLabel = saw.label or '待贴合'
+        local sawLabel
+        if saw.kind == 'ortho' then
+            sawLabel = (saw.label or '直切') .. '·换斜'
+        elseif saw.kind == 'diag' then
+            sawLabel = (saw.label or '斜面') .. '·换直'
+        else
+            sawLabel = saw.label or '待贴合'
+        end
         if ui.sawLabel ~= sawLabel then
             ui.sawLabel = sawLabel
             setButtonLabel(ui.btnSawPlane, sawLabel)
@@ -1266,8 +1305,10 @@ function M.updateWorkbench(ctx, player, vmOrPolish, handlersOrOnPolish, legacyCo
         ui.status, ui.statusTone = displayText, tone
         if ui.status and ui.status ~= '' then
             setText(ui.statusText, ui.status, toneColor(tone))
+            ui.statusBox:SetVisibility(VIS_HIT_INVIS)
             ui.statusText:SetVisibility(VIS_HIT_INVIS)
         else
+            ui.statusBox:SetVisibility(VIS_COLLAPSED)
             ui.statusText:SetVisibility(VIS_COLLAPSED)
         end
     end
@@ -1377,7 +1418,7 @@ local function shopButton(ui,ctx,player,win,parent,label,width,cmd,height,styleP
 end
 
 local function shopHandle(ui,ctx,player,win,bar)
-    local outer,handleBtn=makeButton(ctx,player,win,DRAG_HANDLE_LABEL,DRAG_HANDLE_WIDTH,30,nil)
+    local outer,handleBtn=makeDragHandle(ctx,player,win,30)
     ui.handleBtn=handleBtn
     addHChild(bar,outer,0,4,2)
 end
@@ -1393,7 +1434,10 @@ local function buildShopMain(ui,ctx,player,win,root,vm)
     end)
     ui.tglAlways,ui.tglAlwaysRec=tgl,rec
     addHChild(bar,tgl,0,8,2)
-    shopButton(ui,ctx,player,win,bar,'购买全部',80,'buyAll')
+    ui.btnBuyAll=shopButton(ui,ctx,player,win,bar,'购买全部',80,'buyAll')
+    local statusBox,statusText=makeWrappedStatus(ctx,player,win,SHOP_STATUS_WIDTH,COL.status)
+    ui.statusBox,ui.statusText=statusBox,statusText
+    addVChild(root,statusBox,3,0)
 end
 
 local function centerShopConfirm(ui)
@@ -1444,6 +1488,25 @@ local function updateShopMain(ui,vm)
     if ui.tglAlwaysRec and ui.tglAlwaysRec.lastOn~=want then
         ui.tglAlwaysRec.lastOn=want
         pcall(function() ui.tglAlways:SetIsOn(want,false,false) end)
+    end
+    local paying=vm.paying==true
+    if ui.paying~=paying then
+        ui.paying=paying
+        if valid(ui.btnBuyAll) then pcall(function() ui.btnBuyAll:SetIsEnabled(not paying) end) end
+        if valid(ui.tglAlways) then pcall(function() ui.tglAlways:SetIsEnabled(not paying) end) end
+    end
+    local txt=type(vm.statusText)=='string' and vm.statusText or ''
+    local tone=vm.statusTone or 'status'
+    if ui.status~=txt or ui.statusTone~=tone then
+        ui.status,ui.statusTone=txt,tone
+        if txt~='' then
+            setText(ui.statusText,txt,toneColor(tone))
+            ui.statusBox:SetVisibility(VIS_HIT_INVIS)
+            ui.statusText:SetVisibility(VIS_HIT_INVIS)
+        else
+            ui.statusBox:SetVisibility(VIS_COLLAPSED)
+            ui.statusText:SetVisibility(VIS_COLLAPSED)
+        end
     end
 end
 
@@ -1507,16 +1570,6 @@ local function trackAdornmentButton(ui, btn)
     if a then ui.buttons[a] = true end
 end
 
-local function adornmentButton(ui, ctx, player, win, parent, label, width, height, onClick)
-    local outer, btn = makeButton(ctx, player, win, label, width, height, function()
-        local fn = ui.handlers and ui.handlers[onClick.field]
-        if fn then fn(onClick.key) end
-    end)
-    trackAdornmentButton(ui, btn)
-    addHChild(parent, outer, 0, 4, 2)
-    return btn
-end
-
 local ADORNMENT_SHORT_LABELS = {
     workbench = '凿石：',
     consumables = '消耗：',
@@ -1527,6 +1580,17 @@ local ADORNMENT_SHORT_LABELS = {
 
 local function adornmentLabel(f)
     return ADORNMENT_SHORT_LABELS[f.key] or ((f.label or f.key) .. '：')
+end
+
+local function resetAdornmentClearConfirm(ui)
+    if not ui then return end
+    if ui.clearConfirmUntil and ui.clearConfirmUntil > 0 then
+        ui.clearConfirmUntil = 0
+        if valid(ui.btnClear) then
+            setButtonLabel(ui.btnClear, '清空')
+            pcall(function() ui.btnClear:SetSelected(false) end)
+        end
+    end
 end
 
 local function buildAdornmentUI(ctx, player, vm, handlers)
@@ -1550,12 +1614,14 @@ local function buildAdornmentUI(ctx, player, vm, handlers)
         lastY = baseY,
         dragging = nil,
         enabled = vm.enabled ~= false,
+        hasAssignments = false,
+        clearConfirmUntil = 0,
         visible = true,
     }
 
     local header = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 28, nil)
+    local handleBox, handleBtn = makeDragHandle(ctx, player, win, 26)
     ui.handleBtn = handleBtn
     addHChild(header, handleBox, 0, 4, 2)
     addHChild(header, makeText(ctx, player, '饰品自动切换', PATH_STYLE_S, COL.gold), 0, 0, 2)
@@ -1564,6 +1630,7 @@ local function buildAdornmentUI(ctx, player, vm, handlers)
     local controls = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() controls:SetVisibility(VIS_SELF_INVIS) end)
     local tglEnabled, enabledRec = makeToggle(ctx, player, '自动切换', vm.enabled ~= false, function(on)
+        resetAdornmentClearConfirm(ui)
         local fn = ui.handlers and ui.handlers.onToggleEnabled
         if fn then fn(on) end
     end)
@@ -1571,7 +1638,16 @@ local function buildAdornmentUI(ctx, player, vm, handlers)
         local fn = ui.handlers and ui.handlers.onTogglePrompt
         if fn then fn(on) end
     end)
-    local clearBox, btnClear = makeButton(ctx, player, win, '清空', 52, 26, function()
+    local clearBox, btnClear = makeButton(ctx, player, win, '清空', 72, 26, function()
+        if not ui.hasAssignments then return end
+        local now = os.clock()
+        if not ui.clearConfirmUntil or now >= ui.clearConfirmUntil then
+            ui.clearConfirmUntil = now + 3.0
+            setButtonLabel(ui.btnClear, '确认清空?')
+            pcall(function() ui.btnClear:SetSelected(true) end)
+            return
+        end
+        resetAdornmentClearConfirm(ui)
         local fn = ui.handlers and ui.handlers.onClear
         if fn then fn() end
     end)
@@ -1602,7 +1678,13 @@ local function buildAdornmentUI(ctx, player, vm, handlers)
         local initName = initAssigns[f.key]
         local hasVal = type(initName) == 'string' and initName ~= ''
         local initLabel = hasVal and initName or '未设置'
-        local btn = adornmentButton(ui, ctx, player, win, row, initLabel, 112, 26, { field = 'onCycle', key = f.key })
+        local outer, btn = makeButton(ctx, player, win, initLabel, 112, 26, function()
+            resetAdornmentClearConfirm(ui)
+            local fn = ui.handlers and ui.handlers.onCycle
+            if fn then fn(f.key) end
+        end)
+        trackAdornmentButton(ui, btn)
+        addHChild(row, outer, 0, 4, 2)
         pcall(function() btn:SetSelected(hasVal) end)
         local rec = btnCallbacks[addr(btn)]
         if rec then rec.panel, rec.inRows = ui, true end
@@ -1634,11 +1716,13 @@ local function updateAdornmentUI(ui, vm)
         ui.tglPromptRec.lastOn = wantPrompt
         pcall(function() ui.tglPrompt:SetIsOn(wantPrompt, false, false) end)
     end
+    local hasAny = false
     for _, f in ipairs(vm.functions or {}) do
         local r = ui.rows[f.key]
+        local name = assigns[f.key]
+        local hasVal = type(name) == 'string' and name ~= ''
+        if hasVal then hasAny = true end
         if r and valid(r.btn) then
-            local name = assigns[f.key]
-            local hasVal = type(name) == 'string' and name ~= ''
             local label = hasVal and name or '未设置'
             if r.lastLabel ~= label then
                 r.lastLabel = label
@@ -1649,6 +1733,15 @@ local function updateAdornmentUI(ui, vm)
                 pcall(function() r.btn:SetSelected(hasVal) end)
             end
         end
+    end
+    ui.hasAssignments = hasAny
+    if ui.clearEnabled ~= hasAny then
+        ui.clearEnabled = hasAny
+        pcall(function() ui.btnClear:SetIsEnabled(hasAny) end)
+    end
+    if ui.clearConfirmUntil and ui.clearConfirmUntil > 0
+        and (not hasAny or not wantEnabled or os.clock() >= ui.clearConfirmUntil) then
+        resetAdornmentClearConfirm(ui)
     end
     if ui.info then
         local showEmpty = wantEnabled and #names == 0
@@ -1697,7 +1790,7 @@ end
 local function buildCrusherUI(ctx, player, vm, handlers)
     ensureHooks()
     closeCrusher()
-    local win, root = createToolbarShell(ctx, player, 8, 6, 10, 6, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 550, VIS_VISIBLE)
+    local win, root = createToolbarShell(ctx, player, 8, 6, 8, 6, DEFAULT_PANEL_X, DEFAULT_PANEL_Y, 550, VIS_VISIBLE)
     local ui = {
         win = win,
         root = root,
@@ -1716,7 +1809,7 @@ local function buildCrusherUI(ctx, player, vm, handlers)
 
     local header = spawnWidget('/Script/UMG.HorizontalBox', win)
     pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
-    local handleBox, handleBtn = makeButton(ctx, player, win, DRAG_HANDLE_LABEL, DRAG_HANDLE_WIDTH, 26, nil)
+    local handleBox, handleBtn = makeDragHandle(ctx, player, win, 26)
     ui.handleBtn = handleBtn
     addHChild(header, handleBox, 0, 4, 2)
     addHChild(header, makeText(ctx, player, '破碎机辅助', PATH_STYLE_S, COL.gold), 0, 0, 2)
@@ -1775,6 +1868,425 @@ function M.hasCrusher()
     return crusherUI ~= nil and valid(crusherUI.win)
 end
 
+-- 独立可拖动「预切宝石」悬浮窗：仅工作台超重宝石可见，独立记忆窗口位置并逐行展示每颗宝石能力与估价
+local function closeFacet()
+    if not facetUI then return end
+    for key, rec in pairs(btnCallbacks) do
+        if rawequal(rec.panel, facetUI) then
+            btnCallbacks[key] = nil
+        end
+    end
+    if valid(facetUI.win) then
+        pcall(function() facetUI.win:RemoveFromParent() end)
+    end
+    facetUI = nil
+end
+
+local FACET_PANEL_WIDTH = 368
+
+local function buildFacetUI(ctx, player, vm, handlers)
+    ensureHooks()
+    closeFacet()
+    local win, outerRoot = createToolbarShell(ctx, player, 8, 6, 8, 6, DEFAULT_FACET_X, DEFAULT_FACET_Y, 505, VIS_VISIBLE)
+    -- 固定内容宽度，防止切法名称或进度文字长短变化把窗口来回撑大缩小
+    local frameBox = spawnWidget('/Script/UMG.SizeBox', win)
+    pcall(function() frameBox:SetWidthOverride(FACET_PANEL_WIDTH) end)
+    pcall(function() frameBox:SetMaxDesiredWidth(FACET_PANEL_WIDTH) end)
+    pcall(function() frameBox:SetVisibility(VIS_SELF_INVIS) end)
+    local root = spawnWidget('/Script/UMG.VerticalBox', win)
+    pcall(function() root:SetVisibility(VIS_SELF_INVIS) end)
+    pcall(function() frameBox:SetContent(root) end)
+    addVChild(outerRoot, frameBox, 0, 0)
+
+    local ui = {
+        win = win,
+        root = root,
+        frameBox = frameBox,
+        ctx = ctx,
+        player = player,
+        handlers = handlers or {},
+        playerId = addr(player),
+        posNorm = parsePosition(vm.position),
+        defaultX = DEFAULT_FACET_X,
+        defaultY = DEFAULT_FACET_Y,
+        lastX = DEFAULT_FACET_X,
+        lastY = DEFAULT_FACET_Y,
+        dragging = nil,
+        customTarget = false,
+        facetSawActive = false,
+        visible = true,
+    }
+    local function fireFacet(cmd)
+        local fn = ui.handlers and ui.handlers.onAction
+        if fn then fn(cmd) end
+    end
+    local function fireFacetSaw(cmd)
+        local fn = ui.handlers and ui.handlers.onSawAction
+        if fn then fn(cmd) end
+    end
+    local function makeWrappedText(str, stylePath, color)
+        local w = makeText(ctx, player, str, stylePath, color)
+        pcall(function() if valid(w.TextBlock) then w.TextBlock:SetAutoWrapText(true) end end)
+        return w
+    end
+
+    local header = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() header:SetVisibility(VIS_SELF_INVIS) end)
+    local handleBox, handleBtn = makeDragHandle(ctx, player, win, 26)
+    ui.handleBtn = handleBtn
+    local headerWeightText = makeText(ctx, player, vm.headerWeight or '', PATH_STYLE_SS, COL.parchment)
+    addHChild(header, handleBox, 0, 6, 2)
+    addHChild(header, makeText(ctx, player, '预切宝石', PATH_STYLE_S, COL.gold), 0, 10, 2)
+    addHChild(header, headerWeightText, 0, 0, 2)
+    addVChild(root, header, 0, 4)
+
+    local bar = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() bar:SetVisibility(VIS_SELF_INVIS) end)
+    -- 按「执行(虚影/重算) · 策略(颗数/排序) · 翻页(‹/›)」三组拉开视觉间距，降低 6 按钮扫读负担
+    local fToggleBox, btnToggle = makeButton(ctx, player, win, '切法虚影', 76, 26, function() fireFacet('toggle') end, PATH_STYLE_SS)
+    local fRecalcBox, btnRecalc = makeButton(ctx, player, win, '重算', 62, 26, function() fireFacet('recalc') end, PATH_STYLE_SS)
+    local fSplitBox, btnSplit   = makeButton(ctx, player, win, '切1颗', 52, 26, function() fireFacet('cycleSplit') end, PATH_STYLE_SS)
+    local fSortBox, btnSort     = makeButton(ctx, player, win, '最大能力', 74, 26, function() fireFacet('toggleSort') end, PATH_STYLE_SS)
+    local fPrevBox, btnPrev     = makeButton(ctx, player, win, '‹', 26, 26, function() fireFacet('prev') end, PATH_STYLE_SS)
+    local fNextBox, btnNext     = makeButton(ctx, player, win, '›', 26, 26, function() fireFacet('next') end, PATH_STYLE_SS)
+    addHChild(bar, fToggleBox, 0, 3, 2)
+    addHChild(bar, fRecalcBox, 0, 8, 2)
+    addHChild(bar, fSplitBox, 0, 3, 2)
+    addHChild(bar, fSortBox, 0, 8, 2)
+    addHChild(bar, fPrevBox, 0, 3, 2)
+    addHChild(bar, fNextBox, 0, 0, 2)
+    addVChild(root, bar, 0, 0)
+
+    local weightBar = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() weightBar:SetVisibility(VIS_SELF_INVIS) end)
+    local fWDownBox, btnWDown   = makeButton(ctx, player, win, '-5g', 46, 24, function() fireFacet('weightDown') end, PATH_STYLE_SS)
+    local weightText            = makeText(ctx, player, vm.weightLabel or '上限', PATH_STYLE_SS, COL.parchment)
+    local fWUpBox, btnWUp       = makeButton(ctx, player, win, '+5g', 46, 24, function() fireFacet('weightUp') end, PATH_STYLE_SS)
+    local fWResetBox, btnWReset = makeButton(ctx, player, win, '恢复上限', 72, 24, function() fireFacet('weightReset') end, PATH_STYLE_SS)
+    pcall(function() fWResetBox:SetVisibility(VIS_COLLAPSED) end)
+    addHChild(weightBar, fWDownBox, 0, 6, 2)
+    addHChild(weightBar, weightText, 0, 6, 2)
+    addHChild(weightBar, fWUpBox, 0, 8, 2)
+    addHChild(weightBar, fWResetBox, 0, 0, 2)
+    addVChild(root, weightBar, 3, 0)
+
+    local infoText = makeWrappedText('', PATH_STYLE_SS, COL.gold)
+    addVChild(root, infoText, 4, 0)
+
+    local metricText = makeWrappedText('', PATH_STYLE_SS, COL.activeLow)
+    pcall(function() metricText:SetVisibility(VIS_COLLAPSED) end)
+    addVChild(root, metricText, 2, 0)
+
+    local pieceTexts = {}
+    for i = 1, 3 do
+        local pt = makeWrappedText('', PATH_STYLE_SS, COL.parchment)
+        pcall(function() pt:SetVisibility(VIS_COLLAPSED) end)
+        addVChild(root, pt, 1, 0)
+        pieceTexts[i] = pt
+    end
+
+    local sawAlignRow = spawnWidget('/Script/UMG.HorizontalBox', win)
+    pcall(function() sawAlignRow:SetVisibility(VIS_COLLAPSED) end)
+    local align1Box, btnAlign1 = makeButton(ctx, player, win, '对准分割', 112, 24, function() fireFacetSaw('alignSplit1') end, PATH_STYLE_SS)
+    local align2Box, btnAlign2 = makeButton(ctx, player, win, '对准刀2', 112, 24, function() fireFacetSaw('alignSplit2') end, PATH_STYLE_SS)
+    pcall(function() align2Box:SetVisibility(VIS_COLLAPSED) end)
+    addHChild(sawAlignRow, align1Box, 0, 6, 2)
+    addHChild(sawAlignRow, align2Box, 0, 0, 2)
+    addVChild(root, sawAlignRow, 4, 0)
+
+    local sawHintText = makeWrappedText('', PATH_STYLE_SS, COL.ok)
+    pcall(function() sawHintText:SetVisibility(VIS_COLLAPSED) end)
+    addVChild(root, sawHintText, 2, 0)
+
+    local bannerText = makeWrappedText('', PATH_STYLE_SS, COL.status)
+    pcall(function() bannerText:SetVisibility(VIS_COLLAPSED) end)
+    addVChild(root, bannerText, 2, 0)
+
+    ui.btnToggle, ui.btnRecalc, ui.btnSplit = btnToggle, btnRecalc, btnSplit
+    ui.btnSort, ui.btnPrev, ui.btnNext = btnSort, btnPrev, btnNext
+    ui.btnWDown, ui.weightText, ui.btnWUp = btnWDown, weightText, btnWUp
+    ui.fWResetBox, ui.btnWReset = fWResetBox, btnWReset
+    ui.headerWeightText = headerWeightText
+    ui.infoText, ui.metricText = infoText, metricText
+    ui.pieceTexts, ui.lastPieces = pieceTexts, { '', '', '' }
+    ui.sawAlignRow, ui.align1Box, ui.align2Box = sawAlignRow, align1Box, align2Box
+    ui.btnAlign1, ui.btnAlign2 = btnAlign1, btnAlign2
+    ui.sawHintText, ui.bannerText = sawHintText, bannerText
+
+    for _, btn in ipairs({ btnToggle, btnRecalc, btnSplit, btnSort, btnPrev, btnNext, btnWDown, btnWUp }) do
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel = ui end
+    end
+    local resetRec = btnCallbacks[addr(btnWReset)]
+    if resetRec then resetRec.panel, resetRec.inWeightReset = ui, true end
+    for _, btn in ipairs({ btnAlign1, btnAlign2 }) do
+        local rec = btnCallbacks[addr(btn)]
+        if rec then rec.panel, rec.inFacetSaw = ui, true end
+    end
+    return ui
+end
+
+function M.updateFacet(ctx, player, vm, handlers)
+    if not vm or vm.eligible ~= true or not valid(player) then
+        closeFacet()
+        return
+    end
+    if needsToolbar(facetUI, player) then
+        facetUI = buildFacetUI(ctx or player, player, vm, handlers)
+    end
+    local ui = facetUI
+    ui.ctx = ctx or player
+    ui.player = player
+    if handlers then ui.handlers = handlers end
+    if not ui.visible then
+        ui.visible = true
+        pcall(function() ui.win:SetVisibility(VIS_VISIBLE) end)
+    end
+    syncPanelPosition(ui, vm)
+
+    local tLabel = vm.toggleLabel or '切法虚影'
+    if ui.toggleLabel ~= tLabel then
+        ui.toggleLabel = tLabel
+        setButtonLabel(ui.btnToggle, tLabel)
+    end
+    local tSel = (vm.busy == true) or (vm.hasResult == true and vm.visible == true)
+    if ui.toggleSel ~= tSel then
+        ui.toggleSel = tSel
+        pcall(function() ui.btnToggle:SetSelected(tSel) end)
+    end
+    local sLabel = vm.sortLabel or '最大能力'
+    if ui.sortLabel ~= sLabel then
+        ui.sortLabel = sLabel
+        setButtonLabel(ui.btnSort, sLabel)
+    end
+    local spLabel = '切' .. (vm.splitLabel or '1颗')
+    if ui.splitLabel ~= spLabel then
+        ui.splitLabel = spLabel
+        setButtonLabel(ui.btnSplit, spLabel)
+    end
+    local customTarget = vm.customTarget == true
+    local wLabel = vm.weightLabel or '上限'
+    if ui.weightLabel ~= wLabel or ui.customTarget ~= customTarget then
+        ui.weightLabel = wLabel
+        setText(ui.weightText, wLabel, customTarget and COL.gold or COL.parchment)
+    end
+    if ui.customTarget ~= customTarget then
+        ui.customTarget = customTarget
+        pcall(function() ui.fWResetBox:SetVisibility(customTarget and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    end
+    local canWReset = customTarget and not vm.busy
+    if ui.canWReset ~= canWReset then
+        ui.canWReset = canWReset
+        pcall(function() ui.btnWReset:SetIsEnabled(canWReset) end)
+    end
+    local canWDown = vm.canWeightDown == true
+    if ui.canWDown ~= canWDown then
+        ui.canWDown = canWDown
+        pcall(function() ui.btnWDown:SetIsEnabled(canWDown) end)
+    end
+    local canWUp = vm.canWeightUp == true
+    if ui.canWUp ~= canWUp then
+        ui.canWUp = canWUp
+        pcall(function() ui.btnWUp:SetIsEnabled(canWUp) end)
+    end
+    local canRecalc = vm.canRecalc == true
+    if ui.canRecalc ~= canRecalc then
+        ui.canRecalc = canRecalc
+        pcall(function() ui.btnRecalc:SetIsEnabled(canRecalc) end)
+    end
+    local rLabel = vm.recalcLabel or '重算'
+    if ui.recalcLabel ~= rLabel then
+        ui.recalcLabel = rLabel
+        setButtonLabel(ui.btnRecalc, rLabel)
+    end
+    local stale = vm.stale == true and canRecalc
+    if ui.stale ~= stale then
+        ui.stale = stale
+        pcall(function() ui.btnRecalc:SetSelected(stale) end)
+    end
+    local canCycle = vm.canCycle == true
+    if ui.canCycle ~= canCycle then
+        ui.canCycle = canCycle
+        pcall(function() ui.btnPrev:SetIsEnabled(canCycle) end)
+        pcall(function() ui.btnNext:SetIsEnabled(canCycle) end)
+    end
+    local hw = vm.headerWeight or ''
+    if ui.headerWeight ~= hw then
+        ui.headerWeight = hw
+        setText(ui.headerWeightText, hw, COL.parchment)
+    end
+    local info = vm.infoText or ''
+    if ui.info ~= info or ui.infoStale ~= (vm.stale == true) then
+        ui.info, ui.infoStale = info, (vm.stale == true)
+        setText(ui.infoText, info, vm.stale and COL.status or COL.gold)
+    end
+    local metric = vm.metricText or ''
+    if ui.metric ~= metric then
+        ui.metric = metric
+        if metric ~= '' then
+            setText(ui.metricText, metric, COL.activeLow)
+            ui.metricText:SetVisibility(VIS_HIT_INVIS)
+        else
+            ui.metricText:SetVisibility(VIS_COLLAPSED)
+        end
+    end
+    local lines = type(vm.pieceLines) == 'table' and vm.pieceLines or nil
+    for i = 1, 3 do
+        local txt = (lines and lines[i]) or ''
+        if ui.lastPieces[i] ~= txt then
+            ui.lastPieces[i] = txt
+            local w = ui.pieceTexts[i]
+            if txt ~= '' then
+                setText(w, txt, COL.parchment)
+                w:SetVisibility(VIS_HIT_INVIS)
+            else
+                w:SetVisibility(VIS_COLLAPSED)
+            end
+        end
+    end
+
+    -- 持线锯且存在分割方案时，直接在预切窗底部提供一键对准与锁定指引
+    local saw = type(vm.saw) == 'table' and vm.saw.active == true and vm.saw or nil
+    local sp = type(vm.splitPlanes) == 'table' and vm.splitPlanes or (saw and type(saw.splitPlanes) == 'table' and saw.splitPlanes or nil)
+    local spCount = (saw and sp) and #sp or 0
+    local showSawAlign = spCount >= 1
+    if ui.facetSawActive ~= showSawAlign then
+        ui.facetSawActive = showSawAlign
+        pcall(function() ui.sawAlignRow:SetVisibility(showSawAlign and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+    end
+    local sawHint = ''
+    local sawHintColor = COL.ok
+    local lockedPlane = nil
+    if showSawAlign then
+        local sawLocked = saw.locked == true
+        if ui.facetSawLocked ~= sawLocked then
+            ui.facetSawLocked = sawLocked
+            pcall(function() ui.btnAlign1:SetIsEnabled(not sawLocked) end)
+            pcall(function() ui.btnAlign2:SetIsEnabled(not sawLocked) end)
+        end
+        if ui.facetSawCount ~= spCount then
+            ui.facetSawCount = spCount
+            pcall(function() ui.align2Box:SetVisibility(spCount >= 2 and VIS_SELF_INVIS or VIS_COLLAPSED) end)
+        end
+        local function matchesLocked(pl)
+            if not pl or saw.lockedPlaneIndex ~= pl.id then return false end
+            if saw.lockedPlaneK ~= nil and pl.voxelK ~= nil then
+                return saw.lockedPlaneK == pl.voxelK
+            end
+            return true
+        end
+        local sel1 = matchesLocked(sp[1])
+        local sel2 = spCount >= 2 and matchesLocked(sp[2])
+        local a1Label
+        if spCount >= 2 then
+            a1Label = sel1 and '已锁刀1·解锁' or '对准刀1'
+        else
+            a1Label = sel1 and '已锁·点解锁' or '对准分割'
+        end
+        if ui.align1Label ~= a1Label then
+            ui.align1Label = a1Label
+            setButtonLabel(ui.btnAlign1, a1Label)
+        end
+        if ui.align1Sel ~= sel1 then
+            ui.align1Sel = sel1
+            pcall(function() ui.btnAlign1:SetSelected(sel1) end)
+        end
+        if spCount >= 2 then
+            local a2Label = sel2 and '已锁刀2·解锁' or '对准刀2'
+            if ui.align2Label ~= a2Label then
+                ui.align2Label = a2Label
+                setButtonLabel(ui.btnAlign2, a2Label)
+            end
+            if ui.align2Sel ~= sel2 then
+                ui.align2Sel = sel2
+                pcall(function() ui.btnAlign2:SetSelected(sel2) end)
+            end
+        end
+        if sel1 then
+            lockedPlane = sp[1]
+            lockedPlane._colorTag = (spCount >= 2) and '(青面)' or ''
+        elseif sel2 then
+            lockedPlane = sp[2]
+            lockedPlane._colorTag = '(黄面)'
+        end
+    end
+
+    local sawCut = (saw and vm.visible == true and type(vm.sawCut) == 'table') and vm.sawCut or nil
+    if sawCut and sawCut.overall == 'hit' then
+        local hitTag = '虚影'
+        if (vm.splitCount or 1) > 1 and type(sawCut.hitPieces) == 'table' and #sawCut.hitPieces > 0 then
+            local badges = { '①', '②', '③' }
+            local parts = {}
+            for i = 1, #sawCut.hitPieces do
+                local idx = sawCut.hitPieces[i]
+                parts[#parts + 1] = badges[idx] or ('#' .. tostring(idx))
+            end
+            hitTag = table.concat(parts, '')
+        end
+        local warnMsg = ('[危险] 会切到%s（切入 %.1f 格）'):format(hitTag, sawCut.maxDepth or 0)
+        if lockedPlane and type(saw.snapDeltaK) == 'number' and saw.snapDeltaK ~= 0 then
+            sawHint = ('%s · 距建议面 %d 格'):format(warnMsg, math.abs(saw.snapDeltaK))
+        else
+            sawHint = warnMsg
+        end
+        sawHintColor = COL.corrupt
+    elseif lockedPlane then
+        local lbl = (lockedPlane.label or '分割面') .. (lockedPlane._colorTag or '')
+        if saw.snapDeltaK == 0 then
+            if sawCut then
+                sawHint = ('[安全] 已对准 %s · 距虚影 %.1f 格'):format(lbl, sawCut.minGap or 0)
+            else
+                sawHint = ('已精确对准 %s 切割面 · 可直接下锯（再点解锁）'):format(lbl)
+            end
+            sawHintColor = COL.ok
+        elseif type(saw.snapDeltaK) == 'number' then
+            local gapTag = sawCut and (sawCut.overall == 'grazing' and (' · 贴边 %.1f 格'):format(sawCut.minGap or 0)
+                or (' · 安全 %.1f 格'):format(sawCut.minGap or 0)) or '（移至半透明面）'
+            sawHint = ('已锁 %s · 距建议面 %d 格%s'):format(lbl, math.abs(saw.snapDeltaK), gapTag)
+            sawHintColor = COL.gold
+        else
+            sawHint = ('已锁定 %s · 瞄准半透明切割面下刀（再点解锁）'):format(lbl)
+            sawHintColor = COL.ok
+        end
+    elseif sawCut then
+        if sawCut.overall == 'grazing' then
+            sawHint = ('[贴边] 紧贴虚影边缘（距 %.1f 格）'):format(sawCut.minGap or 0)
+            sawHintColor = COL.gold
+        else
+            sawHint = ('[安全] 线锯安全 · 距虚影 %.1f 格'):format(sawCut.minGap or 0)
+            sawHintColor = COL.ok
+        end
+    end
+    if ui.sawHint ~= sawHint or ui.sawHintColor ~= sawHintColor then
+        ui.sawHint, ui.sawHintColor = sawHint, sawHintColor
+        if sawHint ~= '' then
+            setText(ui.sawHintText, sawHint, sawHintColor)
+            ui.sawHintText:SetVisibility(VIS_HIT_INVIS)
+        else
+            ui.sawHintText:SetVisibility(VIS_COLLAPSED)
+        end
+    end
+    local bTxt = type(vm.bannerText) == 'string' and vm.bannerText or ''
+    local bTone = vm.bannerTone or 'status'
+    if ui.banner ~= bTxt or ui.bannerTone ~= bTone then
+        ui.banner, ui.bannerTone = bTxt, bTone
+        if bTxt ~= '' then
+            setText(ui.bannerText, bTxt, toneColor(bTone))
+            ui.bannerText:SetVisibility(VIS_HIT_INVIS)
+        else
+            ui.bannerText:SetVisibility(VIS_COLLAPSED)
+        end
+    end
+end
+
+function M.hideFacet()
+    closeFacet()
+end
+
+function M.hasFacet()
+    return facetUI ~= nil and valid(facetUI.win)
+end
+
 function M.showToast(ctx, player, text, seconds)
     if not valid(ctx) or not valid(player) then return false end
     closeToast()
@@ -1806,6 +2318,7 @@ end
 
 function M.destroyAll()
     closeShop()
+    closeFacet()
     closeAdornment()
     closeCrusher()
     closeToast()
@@ -1819,6 +2332,7 @@ end
 
 function M._resetForTest()
     closeShop()
+    closeFacet()
     closeAdornment()
     closeCrusher()
     closeToast()

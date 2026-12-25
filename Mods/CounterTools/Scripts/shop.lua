@@ -155,21 +155,35 @@ local function restoreSelection(s, itemId)
     end
 end
 
+local function setMessage(s, msg, tone)
+    s.message = msg
+    s.messageTone = msg and (tone or 'status') or nil
+end
+
 local function viewModel(s)
-    return {screen='main', alwaysMax=alwaysMax}
+    local vm = {screen='main', alwaysMax=alwaysMax}
+    if s.paying then
+        vm.paying = true
+        vm.statusText = ('正在购买 %d/%d...'):format(s.paying.done, #s.paying.rows)
+        vm.statusTone = 'status'
+    elseif type(s.message) == 'string' and s.message ~= '' then
+        vm.statusText = s.message
+        vm.statusTone = s.messageTone or 'status'
+    end
+    return vm
 end
 
 local function buy(s, cur)
     if not cur or not cur.item or cur.stock <= 0 then
-        s.message = '请先在左侧选择在售商品'
+        setMessage(s, '请先在左侧选择在售商品', 'warn')
         return false
     end
     if cur.unit == nil then
-        s.message = '无法读取当前商品单价'
+        setMessage(s, '无法读取当前商品单价', 'warn')
         return false
     end
     if not valid(cur.currency) then
-        s.message = '无法读取当前商品币种'
+        setMessage(s, '无法读取当前商品币种', 'warn')
         return false
     end
     local row = {
@@ -183,7 +197,7 @@ local function buy(s, cur)
         local okBal, after = pcall(balance, s, row.currency)
         local cost = row.unit * row.n
         local tail = ('%d → 余额 %s'):format(cost, okBal and tostring(after) or '?')
-        s.message = ('已购买 %s ×%d · %s'):format(row.name, row.n, tail)
+        setMessage(s, ('已购买 %s ×%d · %s'):format(row.name, row.n, tail), 'ok')
         print(('[CounterTools] 商人购买：%s ×%d · %s\n'):format(row.name, row.n, tail))
         lastError = nil
         return true
@@ -194,7 +208,7 @@ local function buy(s, cur)
             lastError = text
         end
         local reason = (text:match('[^:]+$') or text):gsub('^%s+', '')
-        s.message = '购买失败：' .. reason
+        setMessage(s, '购买失败：' .. reason, 'warn')
         return false
     end
 end
@@ -312,12 +326,12 @@ end
 local function startConfirm(s)
     local rows = buildPlan(s)
     if #rows == 0 then
-        s.message = '当前没有可购买的商品'
+        setMessage(s, '当前没有可购买的商品', 'warn')
         return
     end
     s.confirmPlan = {rows=rows, totals=totalsFor(s, rows)}
     s.screen = 'confirm'
-    s.message = nil
+    setMessage(s, nil)
 end
 
 local function addSpent(job, row)
@@ -344,7 +358,7 @@ end
 local function startPaying(s)
     local plan = s.confirmPlan
     s.confirmPlan = nil
-    s.message = nil
+    setMessage(s, nil)
     if not plan or #plan.rows == 0 then
         s.screen = 'main'
         return
@@ -374,7 +388,7 @@ local function stepPaying(s)
             s.paying = nil
             restoreSelection(s, job.restore)
             local tail = spentText(s, job)
-            s.message = ('已购买 %d 种商品 · %s'):format(job.done, tail)
+            setMessage(s, ('已购买 %d 种商品 · %s'):format(job.done, tail), 'ok')
             print(('[CounterTools] 商人批量购买：%d 种 · %s\n'):format(job.done, tail))
             lastError = nil
             return true
@@ -389,7 +403,7 @@ local function stepPaying(s)
         lastError = text
     end
     local reason = (text:match('[^:]+$') or text):gsub('^%s+', '')
-    s.message = job.done > 0 and ('已购买 %d 种，随后失败：%s'):format(job.done, reason) or ('购买失败：' .. reason)
+    setMessage(s, job.done > 0 and ('已购买 %d 种，随后失败：%s'):format(job.done, reason) or ('购买失败：' .. reason), 'warn')
     return true
 end
 
@@ -398,13 +412,13 @@ local function handleAction(s, cur, action)
         if action == 'confirmCancel' then
             s.confirmPlan = nil
             s.screen = 'main'
-            s.message = nil
+            setMessage(s, nil)
         elseif action == 'confirmPay' then
             local plan = s.confirmPlan
             if not plan then
                 s.screen = 'main'
             elseif not plan.totals.enough then
-                s.message = plan.totals.unreadable and '无法读取余额，无法确认购买' or '余额不足，无法确认购买'
+                setMessage(s, plan.totals.unreadable and '无法读取余额，无法确认购买' or '余额不足，无法确认购买', 'warn')
             else
                 startPaying(s)
             end
@@ -413,11 +427,11 @@ local function handleAction(s, cur, action)
     end
     if action == 'alwaysMaxOn' then
         alwaysMax = true
-        s.message = nil
+        setMessage(s, nil)
         save()
     elseif action == 'alwaysMaxOff' then
         alwaysMax = false
-        s.message = nil
+        setMessage(s, nil)
         save()
     elseif action == 'buyAll' then
         startConfirm(s)
@@ -464,7 +478,7 @@ local function update(desk, player, who, saveSettings)
     end
     if s.paying then
         local finished = stepPaying(s)
-        if not finished then return {hidden=true} end
+        if not finished then return viewModel(s) end
     end
     local clicked = s.userClick
     s.userClick = false
@@ -472,7 +486,7 @@ local function update(desk, player, who, saveSettings)
     local keyId = cur and cur.item or nil
     local changed = s.initialized and s.currentKey ~= keyId
     if s.currentKey ~= keyId or clicked then
-        if s.currentKey ~= keyId then s.message = nil end
+        if s.currentKey ~= keyId then setMessage(s, nil) end
         s.currentKey = keyId
     end
     s.draft = (cur and cur.stock and cur.stock > 0) and cur.stock or nil
@@ -497,7 +511,7 @@ local function update(desk, player, who, saveSettings)
             s.draft = (cur.stock and cur.stock > 0) and cur.stock or nil
         end
     end
-    if s.paying then return {hidden=true} end
+    if s.paying then return viewModel(s) end
     if s.screen == 'confirm' then
         local vm = confirmViewModel(s)
         if vm then return vm end
@@ -516,7 +530,7 @@ function M.update(...)
             lastError = err
         end
         local reason = (err:match('[^:]+$') or err):gsub('^%s+', '')
-        shop.message = '操作失败：' .. reason
+        setMessage(shop, '操作失败：' .. reason, 'warn')
         local ok2, vm2 = pcall(update, ...)
         if ok2 then return vm2 end
     else

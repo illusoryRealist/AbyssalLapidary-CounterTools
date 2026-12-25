@@ -8,6 +8,7 @@ local Tools = require('tools')
 local Shop = require('shop')
 local Outfit = require('outfit')
 local Crusher = require('crusher')
+local FacetGhost = require('facet_ghost')
 
 local GROUPS = 'VoxelWorldCtlsArrays_5_F4450F434BEB65E40D1D679EDEBA44FA'
 local ORES = 'VoxelWorldCtls_3_F4450F434BEB65E40D1D679EDEBA44FA'
@@ -40,7 +41,7 @@ local activeStation = nil
 local activePlayer = nil
 local activePawn = nil
 local crusherPageOpen = false
-local want = { inspect = false, toggleLight = false, benchInspect = false, benchLight = false, sawAction = nil, loupe = nil, diagDone = false }
+local want = { inspect = false, toggleLight = false, benchInspect = false, benchLight = false, sawAction = nil, facetAction = nil, loupe = nil, diagDone = false }
 local benchDetectStatus, benchDetectUntil = nil, 0
 local benchLightStatus, benchLightUntil = nil, 0
 local benchNextTags = nil
@@ -309,6 +310,7 @@ local function loadSettings()
             Shop.load(cfg)
             Outfit.load(cfg)
             Crusher.load(cfg)
+            FacetGhost.load(cfg)
             local legacy = cfg.showTags
             if legacy == nil then legacy = cfg.pinInfo end
             if cfg.showCounterTags ~= nil then
@@ -343,10 +345,10 @@ local function saveSettings()
     local ok, err = pcall(function()
         local p = settingsPath()
         if not p or type(io) ~= 'table' or type(io.open) ~= 'function' then return end
-        local text = ('return { showCounterTags = %s, showBenchTags = %s, autoInspectCounter = %s, autoInspectBench = %s, benchSettingsOpen = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s, %s, %s }\n'):format(
+        local text = ('return { showCounterTags = %s, showBenchTags = %s, autoInspectCounter = %s, autoInspectBench = %s, benchSettingsOpen = %s, counterCoatVisible = %s, benchCoatVisible = %s, polishEnabled = %s, precisionEnabled = %s, precisionChainEnabled = %s, drillEnabled = %s, counterPosition = %s, benchPosition = %s, shopPosition = %s, %s, %s, %s, %s }\n'):format(
             tostring(showCounterTags), tostring(showBenchTags), tostring(autoInspectCounter), tostring(autoInspectBench),
             tostring(benchSettingsOpen), tostring(counterCoatVisible), tostring(benchCoatVisible),
-            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings(), Outfit.settings(), Crusher.settings())
+            tostring(Polish.isEnabled()), tostring(precisionEnabled), tostring(precisionChainEnabled), tostring(drillEnabled), positionText(counterPosition), positionText(benchPosition), positionText(shopPosition), Shop.settings(), Outfit.settings(), Crusher.settings(), FacetGhost.settings())
         local f = assert(io.open(p, 'w'))
         f:write(text)
         f:close()
@@ -1782,9 +1784,20 @@ local function buildWorkbenchViewModel(ore, coatOn)
     end
     local canLight = tools.light or benchJob ~= nil or coatOn ~= nil
     if loupe then parts[#parts + 1] = loupeProgress() end
+    local sawState = Saw.getState()
+    if FacetGhost.isVisible() then
+        guarded(FacetGhost.updateSawFeedback, sawState)
+    end
+    local facetVm = FacetGhost.getViewModel()
+    local fgBanner, fgTone = nil, nil
+    if not (facetVm and facetVm.eligible) then
+        fgBanner, fgTone = FacetGhost.getBanner(now)
+    end
     local statusText, statusTone
     if #parts > 0 then
         statusText, statusTone = table.concat(parts, '  |  '), 'status'
+    elseif fgBanner then
+        statusText, statusTone = fgBanner, fgTone or 'status'
     else
         local hint = toolHint(canLight)
         if hint then
@@ -1793,6 +1806,9 @@ local function buildWorkbenchViewModel(ore, coatOn)
             statusText = polishDesc
             statusTone = polishWarn and 'warn' or 'ok'
         end
+    end
+    if facetVm and facetVm.eligible then
+        facetVm.saw = sawState
     end
     return {
         position = benchPosition,
@@ -1807,7 +1823,8 @@ local function buildWorkbenchViewModel(ore, coatOn)
         polishWarn = polishWarn,
         coatOn = coatOn,
         lightBusy = benchJob ~= nil,
-        saw = Saw.getState(),
+        saw = sawState,
+        facetGhost = facetVm,
         autoInspect = autoInspectBench,
         settingsOpen = benchSettingsOpen,
         showTags = showBenchTags,
@@ -1857,6 +1874,21 @@ local workbenchHandlers = {
     end,
     onSawAction = function(cmd)
         want.sawAction = cmd
+    end,
+    onFacetAction = function(cmd)
+        want.facetAction = cmd
+    end,
+}
+local facetHandlers = {
+    onAction = function(cmd)
+        want.facetAction = cmd
+    end,
+    onSawAction = function(cmd)
+        want.sawAction = cmd
+    end,
+    onMove = function(pos)
+        FacetGhost.setPosition(pos)
+        saveSettings()
     end,
 }
 local shopHandlers = {
@@ -2071,7 +2103,13 @@ refreshUI = function()
                 return
             end
             local pawn = curPawn
-            local facet = (mode == nil) and pawnMatches(pawn, 'BP_FacetingTable') or false
+            local facetTable = (mode == nil) and pawnMatches(pawn, 'BP_FacetingTable') or false
+            local facet = false
+            if facetTable then
+                Outfit.ensureFacetHook(outfitPlayer)
+                local okSt, st = pcall(function() return tonumber(pawn.State) end)
+                if okSt then facet = (st == 0 or st == 1) end
+            end
             local oreStorage = (mode == nil) and pawnMatches(pawn, 'BP_OreStorage') or false
             local sell = false
             if oreStorage then
@@ -2081,7 +2119,7 @@ refreshUI = function()
             if not sell then
                 sell = Outfit.isSellWindow(outfitPlayer)
             end
-            if not sell and mode == nil and not facet and not oreStorage and Outfit.getAssignment('sell') then
+            if not sell and mode == nil and not facetTable and not oreStorage and Outfit.getAssignment('sell') then
                 sell = Outfit.isAuctionReady(nowOutfit, outfitPlayer)
             end
             local buy = (not sell) and mode == 'counter' and valid(station) and station.GuestOnTable
@@ -2165,12 +2203,15 @@ refreshUI = function()
         end
         if mode ~= 'workbench' then
             Panel.hideWorkbench()
+            Panel.hideFacet()
             leaveBench()
+            FacetGhost.clear()
             Polish.resetCache()
             lastBenchOre, benchDetectStatus, benchLightStatus, benchNextTags = nil, nil, nil, nil
             auto.benchKey = nil
             auto.wantBench = false
             want.sawAction = nil
+            want.facetAction = nil
         end
         if mode ~= 'counter' and mode ~= 'workbench' then
             Panel.hideOreTags()
@@ -2318,7 +2359,10 @@ refreshUI = function()
         else
             log('工作台照色跟随异常：' .. tostring(coatRes))
         end
-        Panel.updateWorkbench(station, player, buildWorkbenchViewModel(ore, coatOn), workbenchHandlers)
+        guarded(FacetGhost.observe, oreKey and ore or nil, station)
+        local benchVm = buildWorkbenchViewModel(ore, coatOn)
+        Panel.updateWorkbench(station, player, benchVm, workbenchHandlers)
+        Panel.updateFacet(station, player, benchVm.facetGhost, facetHandlers)
     end
 end
 
@@ -2328,12 +2372,14 @@ Polish.setEnabled(true)
 Polish.setLogger(log)
 Saw.setLogger(log)
 Crusher.setLogger(log)
+FacetGhost.setLogger(log)
+FacetGhost.setAssetLoader(asset)
 Panel.setLogger(log)
 Outfit.setNotifier(function(player, text)
     return Panel.showToast(player, player, text)
 end)
 
-local nextSync, nextPolish, polishDone = 0, 0, false
+local nextSync, nextPolish, polishDone, nextSawFeedback = 0, 0, false, 0
 local crusherHooksDone, merchantHooksDone = false, false
 local function tick()
     local now = os.clock()
@@ -2347,6 +2393,25 @@ local function tick()
         elseif sawUpdated then
             if sawMsg then setBenchBanner(sawMsg, 2.5, 'detect') end
             guarded(refreshUI)
+        end
+        if FacetGhost.isBusy() then
+            local okFg, fgDone = pcall(FacetGhost.step)
+            if not okFg then
+                log('切法虚影计算异常：' .. tostring(fgDone))
+                guarded(FacetGhost.clear)
+                guarded(refreshUI)
+            elseif fgDone then
+                guarded(refreshUI)
+            end
+        end
+        if FacetGhost.isVisible() and now >= nextSawFeedback then
+            nextSawFeedback = now + 0.05
+            local okFb, fbChanged = pcall(function()
+                return FacetGhost.updateSawFeedback(Saw.getState())
+            end)
+            if okFb and fbChanged then
+                guarded(refreshUI)
+            end
         end
     end
     if activeMode == 'workbench' and (precisionEnabled or drillEnabled) then
@@ -2399,7 +2464,22 @@ local function tick()
     if want.sawAction then
         local cmd = want.sawAction
         want.sawAction = nil
-        guarded(Saw.action, cmd)
+        if cmd == 'alignSplit1' or cmd == 'alignSplit2' then
+            local sp = FacetGhost.getSawPlanes()
+            local target = sp and sp[cmd == 'alignSplit1' and 1 or 2]
+            if target and target.id then
+                guarded(Saw.alignPlane, target.id, target.voxelK)
+            end
+        else
+            guarded(Saw.action, cmd)
+        end
+        guarded(refreshUI)
+    end
+    if want.facetAction then
+        local cmd = want.facetAction
+        want.facetAction = nil
+        local ore = workbenchOre()
+        guarded(FacetGhost.action, cmd, ore, activeStation)
         guarded(refreshUI)
     end
     if want.loupe then
